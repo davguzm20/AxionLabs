@@ -951,6 +951,7 @@ _SOURCE_MAP: dict[SourceType, str] = {
     SourceType.TEXTO: "TEXT",
     SourceType.VOZ: "VOICE",
     SourceType.OCR: "OCR",
+    SourceType.IMPORTACION: "IMPORT",
 }
 
 

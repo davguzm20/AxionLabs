@@ -12,11 +12,12 @@ CREATE TYPE wallet_type_enum        AS ENUM ('BANCO', 'EFECTIVO');
 CREATE TYPE currency_enum           AS ENUM ('PEN', 'USD');
 CREATE TYPE transaction_type_enum   AS ENUM ('INGRESO', 'GASTO');
 CREATE TYPE transaction_status_enum AS ENUM ('CONFIRMADA', 'PENDIENTE');
-CREATE TYPE source_type_enum        AS ENUM ('TEXTO', 'VOZ', 'OCR');
+CREATE TYPE source_type_enum        AS ENUM ('TEXTO', 'VOZ', 'OCR', 'IMPORTACION');
 CREATE TYPE period_type_enum        AS ENUM ('SEMANAL', 'MENSUAL', 'PERSONALIZADO');
 CREATE TYPE budget_status_enum      AS ENUM ('ACTIVO', 'INACTIVO');
 CREATE TYPE alert_type_enum         AS ENUM ('UMBRAL', 'SOBREGIRO');
 CREATE TYPE access_status_enum      AS ENUM ('EXITOSO', 'FALLIDO');
+CREATE TYPE import_status_enum      AS ENUM ('PENDING', 'PROCESSING', 'COMPLETED', 'PARTIAL', 'FAILED');
 
 
 -- TABLAS
@@ -68,6 +69,7 @@ CREATE TABLE transactions (
     status          transaction_status_enum NOT NULL DEFAULT 'PENDIENTE',
     source_input    TEXT,
     source_type     source_type_enum        NOT NULL,
+    external_hash   VARCHAR(64),
     created_at      TIMESTAMPTZ             NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ             NOT NULL DEFAULT now(),
 
@@ -112,6 +114,24 @@ CREATE TABLE alerts (
     updated_at           TIMESTAMPTZ     NOT NULL DEFAULT now(),
 
     CONSTRAINT chk_alerts_detected CHECK (detected_percentage >= 0)
+);
+
+CREATE TABLE import_batches (
+    batch_id         UUID               PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id          UUID               NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    filename         VARCHAR(255)       NOT NULL,
+    file_hash        VARCHAR(64)        NOT NULL,
+    status           import_status_enum NOT NULL DEFAULT 'PENDING',
+    total_rows       INTEGER            NOT NULL DEFAULT 0,
+    processed_rows   INTEGER            NOT NULL DEFAULT 0,
+    created_count    INTEGER            NOT NULL DEFAULT 0,
+    duplicated_count INTEGER            NOT NULL DEFAULT 0,
+    failed_count     INTEGER            NOT NULL DEFAULT 0,
+    fallback_count   INTEGER            NOT NULL DEFAULT 0,
+    errors           JSONB              NOT NULL DEFAULT '[]'::jsonb,
+    created_at       TIMESTAMPTZ        NOT NULL DEFAULT now(),
+    heartbeat_at     TIMESTAMPTZ        NOT NULL DEFAULT now(),
+    finished_at      TIMESTAMPTZ
 );
 
 CREATE TABLE access_logs (
@@ -175,6 +195,10 @@ CREATE INDEX idx_budgets_category_id    ON budgets(category_id);
 CREATE INDEX idx_alerts_user_unread     ON alerts(user_id, is_read);
 CREATE INDEX idx_alerts_budget_id       ON alerts(budget_id);
 CREATE INDEX idx_access_logs_user_date  ON access_logs(user_id, accessed_at DESC);
+-- CU09: importacion de transacciones
+CREATE UNIQUE INDEX uq_transactions_user_external_hash ON transactions(user_id, external_hash) WHERE external_hash IS NOT NULL;
+CREATE UNIQUE INDEX uq_import_batches_active_user      ON import_batches(user_id) WHERE status IN ('PENDING', 'PROCESSING');
+CREATE INDEX idx_import_batches_user_created           ON import_batches(user_id, created_at DESC);
 
 
 -- VISTAS
