@@ -15,6 +15,7 @@ from app.modules.imports.router import router as imports_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.transactions.router import extractions_router, router as transactions_router
 from app.modules.wallets.router import router as wallets_router
+from fastapi.openapi.utils import get_openapi
 
 logger = logging.getLogger(__name__)
 API_VERSION = "0.1.1"
@@ -90,7 +91,49 @@ app = FastAPI(
         "name": "AxionLabs — Proyecto KhipuBot",
     },
 )
+
 app.openapi_version = "3.0.3"
+
+
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+        openapi_version=app.openapi_version,
+        tags=OPENAPI_TAGS,
+        contact={
+            "name": "AxionLabs — Proyecto KhipuBot",
+        },
+    )
+
+    def fix_file_fields(obj):
+        if isinstance(obj, dict):
+            if (
+                obj.get("type") == "string"
+                and obj.get("contentMediaType") == "application/octet-stream"
+            ):
+                obj.pop("contentMediaType", None)
+                obj["format"] = "binary"
+
+            for value in obj.values():
+                fix_file_fields(value)
+
+        elif isinstance(obj, list):
+            for item in obj:
+                fix_file_fields(item)
+
+    fix_file_fields(schema)
+
+    app.openapi_schema = schema
+    return app.openapi_schema
+
+
+app.openapi = custom_openapi
 
 app.add_middleware(
     CORSMiddleware,

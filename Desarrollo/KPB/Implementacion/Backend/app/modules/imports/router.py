@@ -36,7 +36,10 @@ def create_import(
     db: DbSession,
     current: Current,
     limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
-    file: UploadFile = File(..., description="Plantilla .xlsx o .csv (máx. 5 MB y 1000 filas)."),
+    file: Annotated[
+    UploadFile,
+    File(description="Plantilla .xlsx o .csv (máx. 5 MB y 1000 filas).")
+    ],
 ) -> ImportBatchOut:
     data = file.file.read(parser.MAX_FILE_BYTES + 1)
     batch, parsed = service.start_import(db, current.user, file.filename, data, limiter)
