@@ -464,6 +464,14 @@ class Transaction(Base):
         Index("idx_transactions_user_date", "user_id", text("transacted_at DESC")),
         Index("idx_transactions_wallet_id", "wallet_id"),
         Index("idx_transactions_category", "category_id", "transacted_at"),
+        # SC-KPB-009: resumen mensual (migrations/KPB-MA-002-reportes.sql)
+        Index(
+            "idx_tx_report_gastos",
+            "user_id",
+            "transacted_at",
+            postgresql_include=["category_id", "amount", "currency"],
+            postgresql_where=text("type = 'GASTO' AND status = 'CONFIRMADA'"),
+        ),
     )
 
     transaction_id: Mapped[uuid.UUID] = _uuid_pk()

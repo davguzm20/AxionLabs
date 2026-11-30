@@ -167,7 +167,76 @@ CREATE INDEX idx_wallets_user_id        ON wallets(user_id);
 CREATE INDEX idx_transactions_user_date ON transactions(user_id, transacted_at DESC);
 CREATE INDEX idx_transactions_wallet_id ON transactions(wallet_id);
 CREATE INDEX idx_transactions_category  ON transactions(category_id, transacted_at);
+-- SC-KPB-009: consultas analiticas del resumen mensual (gastos confirmados)
+CREATE INDEX idx_tx_report_gastos       ON transactions(user_id, transacted_at)
+    INCLUDE (category_id, amount, currency)
+    WHERE type = 'GASTO' AND status = 'CONFIRMADA';
 CREATE INDEX idx_budgets_category_id    ON budgets(category_id);
 CREATE INDEX idx_alerts_user_unread     ON alerts(user_id, is_read);
 CREATE INDEX idx_alerts_budget_id       ON alerts(budget_id);
 CREATE INDEX idx_access_logs_user_date  ON access_logs(user_id, accessed_at DESC);
+
+
+-- VISTAS
+
+-- SC-KPB-009: gasto real vs. presupuesto del periodo vigente (hora de Lima).
+-- Replica app/modules/budgets/periods.py; ver migrations/KPB-MA-002-reportes.sql.
+CREATE OR REPLACE VIEW v_budget_progress AS
+WITH hoy AS (
+    SELECT (now() AT TIME ZONE 'America/Lima')::date AS d
+),
+periodos AS (
+    SELECT
+        b.budget_id,
+        b.user_id,
+        b.category_id,
+        b.currency,
+        b.amount AS planificado,
+        (b.period_type <> 'PERSONALIZADO' OR hoy.d >= b.start_date) AS iniciado,
+        CASE b.period_type
+            WHEN 'SEMANAL' THEN date_trunc('week', hoy.d)::date
+            WHEN 'MENSUAL' THEN date_trunc('month', hoy.d)::date
+            ELSE CASE
+                WHEN hoy.d >= b.start_date
+                    THEN b.start_date + ((hoy.d - b.start_date) / b.period_days) * b.period_days
+                ELSE b.start_date
+            END
+        END AS period_start,
+        b.period_type,
+        b.period_days
+    FROM budgets b
+    CROSS JOIN hoy
+    WHERE b.status = 'ACTIVO'
+),
+limites AS (
+    SELECT
+        p.*,
+        CASE p.period_type
+            WHEN 'SEMANAL' THEN p.period_start + 7
+            WHEN 'MENSUAL' THEN (p.period_start + INTERVAL '1 month')::date
+            ELSE p.period_start + p.period_days
+        END AS period_end_exclusive
+    FROM periodos p
+)
+SELECT
+    l.budget_id,
+    l.user_id,
+    l.category_id,
+    l.currency,
+    l.period_start,
+    l.period_end_exclusive - 1                   AS period_end,
+    l.planificado,
+    COALESCE(SUM(t.amount), 0)                   AS gastado,
+    l.planificado - COALESCE(SUM(t.amount), 0)   AS diferencia
+FROM limites l
+LEFT JOIN transactions t
+       ON l.iniciado
+      AND t.user_id     = l.user_id
+      AND t.category_id = l.category_id
+      AND t.currency    = l.currency
+      AND t.type        = 'GASTO'
+      AND t.status      = 'CONFIRMADA'
+      AND t.transacted_at >= (l.period_start::timestamp         AT TIME ZONE 'America/Lima')
+      AND t.transacted_at <  (l.period_end_exclusive::timestamp AT TIME ZONE 'America/Lima')
+GROUP BY l.budget_id, l.user_id, l.category_id, l.currency,
+         l.period_start, l.period_end_exclusive, l.planificado;
