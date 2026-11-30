@@ -22,6 +22,7 @@ from app.entities import (
     ImportStatus,
     SourceType,
     Transaction,
+    TransactionType,
     Wallet,
 )
 from app.integrations.redis.notifications import NotificationBus
@@ -312,6 +313,29 @@ def test_importa_con_mapping_y_valores_por_defecto(api, db, user):  # noqa: F811
     )
     tx = transactions(db, user)[0]
     assert (tx.wallet.name, tx.currency.value, tx.category.name) == ("Efectivo", "PEN", "Otros")
+
+
+@pytest.mark.parametrize(
+    ("header", "row"),
+    [
+        (HEADER, f"{TODAY},200,INGRESO,Premio,Alimentacion,,"),
+        ("fecha,monto,tipo,concepto,monedero,moneda", f"{TODAY},200,INGRESO,Premio,,"),
+    ],
+)
+def test_ingresos_importados_ignoran_categoria_y_no_crean_fallback(
+    api, db, user, header, row
+):  # noqa: F811
+    response = upload(
+        api,
+        csv_bytes(row, header=header),
+    )
+
+    assert response.status_code == 202
+    batch = batch_of(db, response)
+    tx = transactions(db, user)[0]
+    assert batch.fallback_count == 0
+    assert tx.type == TransactionType.INGRESO
+    assert tx.category_id is None
 
 
 def test_mapping_no_json_responde_422(api):

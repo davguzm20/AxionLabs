@@ -377,7 +377,13 @@ def get_transaction(
     if transaction is None:
         raise AppError(404, "TRANSACTION_NOT_FOUND", "Transacción no encontrada.")
 
-    category_name = transaction.category.name if transaction.category else "Otros"
+    category = None
+    if transaction.category_id is not None:
+        category = CategoryInfo(
+            id=transaction.category_id,
+            name=transaction.category.name if transaction.category else "Otros",
+            icon="tag",
+        )
     tx_date_str = transaction.transacted_at.date().isoformat()
     created_str = transaction.created_at.isoformat() if transaction.created_at else tx_date_str
 
@@ -390,11 +396,7 @@ def get_transaction(
         merchant=None,
         transaction_date=tx_date_str,
         wallet_id=transaction.wallet_id,
-        category=CategoryInfo(
-            id=transaction.category_id,
-            name=category_name,
-            icon="tag",
-        ),
+        category=category,
         source=service._SOURCE_MAP.get(transaction.source_type, "TEXT"),
         needs_review=False,
         created_at=created_str,

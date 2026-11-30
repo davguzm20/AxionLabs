@@ -10,7 +10,7 @@ type TransactionPreviewCardProps = {
   imageFile?: File;
   isSaving: boolean;
   saveError?: string;
-  onEdit: (draft: TransactionDraft, category: CategoryChoice) => void;
+  onEdit: (draft: TransactionDraft, category: CategoryChoice | null) => void;
   onConfirm: (draft: TransactionDraft) => void;
 };
 
@@ -33,7 +33,7 @@ function initialDraft(preview: TransactionPreview): TransactionDraft {
     currency: extracted.currency,
     concept: extracted.concept,
     transaction_date: extracted.transaction_date,
-    category_id: extracted.category.id,
+    category_id: extracted.category?.id ?? null,
     wallet_id: extracted.wallet_id ?? preview.wallet_id ?? '',
     merchant: extracted.merchant ?? '',
     ruc: extracted.ruc ?? '',
@@ -56,17 +56,25 @@ export function TransactionPreviewCard({
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const titleId = 'preview-title-' + preview.preview_id;
-  const categoryOptions = categories.filter((category) => category.type === draft.type && category.status !== 'INACTIVE');
+  const activeCategories = categories.filter((category) => category.status !== 'INACTIVE');
   const previewCategory = preview.extracted.category;
-  const hasPreviewCategory = categoryOptions.some((category) => category.id === previewCategory.id);
-  const categoriesForSelect =
-    hasPreviewCategory
-    || previewCategory.status === 'INACTIVE'
-    || (previewCategory.type && previewCategory.type !== draft.type)
-      ? categoryOptions
-      : [...categoryOptions, { ...previewCategory, type: previewCategory.type ?? draft.type }];
+  const categoryOptions = activeCategories.filter((category) => category.type === draft.type);
+  const hasPreviewCategory = previewCategory !== null
+    && categoryOptions.some((category) => category.id === previewCategory.id);
+  const categoriesForSelect = previewCategory
+    && !hasPreviewCategory
+    && previewCategory.status !== 'INACTIVE'
+    && (!previewCategory.type || previewCategory.type === draft.type)
+    ? [...categoryOptions, { ...previewCategory, type: previewCategory.type ?? draft.type }]
+    : categoryOptions;
+  const categoriesForEditor = previewCategory
+    && !activeCategories.some((category) => category.id === previewCategory.id)
+    && previewCategory.status !== 'INACTIVE'
+    ? [...activeCategories, { ...previewCategory, type: previewCategory.type ?? draft.type }]
+    : activeCategories;
   const walletOptions = wallets.filter((wallet) => wallet.currency === draft.currency && wallet.status !== 'INACTIVE');
-  const selectedCategoryAvailable = categoriesForSelect.some((category) => category.id === draft.category_id);
+  const selectedCategoryAvailable = draft.type === 'INCOME'
+    || categoriesForSelect.some((category) => category.id === draft.category_id);
   const selectedWalletAvailable = walletOptions.some((wallet) => wallet.id === draft.wallet_id);
   const amountValue = Number(draft.amount.trim());
   const validAmount = /^\d{1,8}(?:\.\d{1,2})?$/.test(draft.amount.trim()) && Number.isFinite(amountValue) && amountValue > 0;
@@ -113,10 +121,16 @@ export function TransactionPreviewCard({
       ...draft,
       amount: normalizeAmount(values.amount),
       concept: values.concept.trim(),
-      category_id: values.category_id,
+      type: values.type,
+      category_id: values.type === 'INCOME' ? null : values.category_id,
     };
     setDraft(updatedDraft);
-    onEdit(updatedDraft, categoriesForSelect.find(({ id }) => id === values.category_id) ?? previewCategory);
+    onEdit(
+      updatedDraft,
+      updatedDraft.category_id
+        ? categoriesForEditor.find(({ id }) => id === updatedDraft.category_id) ?? null
+        : null,
+    );
     setIsEditing(false);
   }
 
@@ -150,7 +164,9 @@ export function TransactionPreviewCard({
         <dl className="mt-3 space-y-2 text-sm text-ink-700">
           <div className="flex justify-between gap-4"><dt className="shrink-0">Concepto</dt><dd className="min-w-0 max-w-[70%] break-words text-right">{draft.concept}</dd></div>
           {source === 'RECEIPT' && draft.merchant && <div className="flex justify-between gap-4"><dt className="shrink-0">Comercio</dt><dd className="min-w-0 max-w-[70%] break-words text-right">{draft.merchant}</dd></div>}
-          <div className="flex justify-between gap-4"><dt className="shrink-0">Categoría</dt><dd className="text-right">{categoriesForSelect.find(({ id }) => id === draft.category_id)?.name ?? previewCategory.name}</dd></div>
+          {draft.type === 'EXPENSE' && (
+            <div className="flex justify-between gap-4"><dt className="shrink-0">Categoría</dt><dd className="text-right">{categoriesForSelect.find(({ id }) => id === draft.category_id)?.name ?? previewCategory?.name}</dd></div>
+          )}
           <div className="flex justify-between gap-4"><dt className="shrink-0">Monedero</dt><dd className="text-right">{walletOptions.find(({ id }) => id === draft.wallet_id)?.name ?? 'Monedero'}</dd></div>
           <div className="flex justify-between gap-4"><dt className="shrink-0">Fecha</dt><dd className="text-right">{new Date(`${draft.transaction_date}T12:00:00`).toLocaleDateString('es-PE', { day: 'numeric', month: 'short', year: 'numeric' })}</dd></div>
         </dl>
@@ -160,7 +176,7 @@ export function TransactionPreviewCard({
           <button type="button" onClick={() => setIsEditing(true)} disabled={isSaving} className="inline-flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-md border border-ink-300 px-3 text-sm font-medium text-ink-900 disabled:opacity-50"><Pencil aria-hidden="true" size={16} />Editar</button>
           <button type="button" onClick={() => onConfirm(draft)} disabled={isSaving || !validAmount || !selectedCategoryAvailable || !selectedWalletAvailable} className="min-h-11 min-w-0 flex-1 rounded-md bg-brand-600 px-3 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50">{isSaving ? 'Guardando…' : 'Aceptar'}</button>
         </div>
-        {isEditing && <EditTransactionModal amount={draft.amount} concept={draft.concept} categoryId={draft.category_id} categories={categoriesForSelect} onClose={() => setIsEditing(false)} onSave={saveEdits} />}
+        {isEditing && <EditTransactionModal amount={draft.amount} concept={draft.concept} categoryId={draft.category_id} type={draft.type} categories={categoriesForEditor} onClose={() => setIsEditing(false)} onSave={saveEdits} />}
 
       </section>
     </div>

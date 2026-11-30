@@ -49,7 +49,11 @@ Reglas:
 - Acepta coma o punto decimal: "15,50" -> "15.50".
 - Monedas: PEN (soles) o USD (dólares). Si no se menciona, null.
 - Fechas: YYYY-MM-DD. Interpreta "hoy", "ayer", "anteayer" respecto de la fecha dada.
-- type: INCOME si es ingreso/sueldo/cobro/pago recibido; EXPENSE en los demás casos.
+- type: INCOME para dinero recibido, como sueldo, cobro, pago recibido, ganancia,
+  premio, lotería, devolución, depósito recibido o venta; EXPENSE en los demás casos.
+- "gané/gane/ganar + monto" es INCOME salvo que el contexto indique claramente que
+  se trata de un gasto. Reconoce las mismas expresiones con mayúsculas/minúsculas
+  y aunque falten las tildes.
 - concept: descripción breve (máx. 200 caracteres).
 - merchant: comercio o proveedor si se menciona; si no, null.
 - confidence: número entre 0 y 1.
@@ -156,9 +160,40 @@ def _extract_with_mock(
     today = date.fromisoformat(today_str)
 
     # 1. Determinar tipo (INGRESO o GASTO)
-    is_income = any(
-        word in lower
-        for word in ["me pagaron", "cobre", "cobré", "ingreso", "sueldo", "abono", "depósito", "deposito", "recibí", "recibi"]
+    explicit_expense = re.search(
+        r"\b(gast[eé]|pagu[eé]|compr[eé]|consum[ií])\b",
+        lower,
+        flags=re.IGNORECASE,
+    )
+    is_income = not explicit_expense and (
+        any(
+            word in lower
+            for word in [
+                "me pagaron",
+                "cobre",
+                "cobré",
+                "ingreso",
+                "sueldo",
+                "abono",
+                "depósito",
+                "deposito",
+                "recibí",
+                "recibi",
+                "gané",
+                "gane",
+                "ganar",
+                "premio",
+                "lotería",
+                "loteria",
+                "me depositaron",
+                "me transfirieron",
+                "devolución",
+                "devolucion",
+                "venta",
+                "vendí",
+                "vendi",
+            ]
+        )
     )
     tx_type = "INCOME" if is_income else "EXPENSE"
 

@@ -52,7 +52,7 @@ class ConfirmedTransactionRequest(BaseModel):
     concept: str = Field(min_length=1, max_length=200)
     occurred_at: AwareDatetime
     wallet_id: uuid.UUID
-    category_id: uuid.UUID
+    category_id: uuid.UUID | None = None
     source: Literal["text"] = "text"
     category_source: Literal["suggested", "manual"] | None = None
 
@@ -97,7 +97,7 @@ class TransactionOut(BaseModel):
     merchant: str | None = None
     transaction_date: str  # "YYYY-MM-DD"
     wallet_id: uuid.UUID
-    category: CategoryInfo
+    category: CategoryInfo | None
     source: str = "TEXT"
     needs_review: bool = False
     created_at: str
@@ -188,7 +188,7 @@ class ReceiptConfirmRequest(BaseModel):
     merchant: str | None = Field(default=None, description="Nombre del comercio")
     ruc: str | None = Field(default=None, description="RUC del emisor si corresponde")
     transaction_date: str = Field(description="Fecha de la transacción en formato YYYY-MM-DD")
-    category_id: uuid.UUID = Field(description="ID de la categoría confirmada")
+    category_id: uuid.UUID | None = Field(default=None, description="ID de categoría; no aplica a ingresos")
     wallet_id: uuid.UUID = Field(description="ID del monedero al que se aplicará el cargo")
 
 
@@ -216,7 +216,7 @@ class VoiceConfirmRequest(BaseModel):
     merchant: str | None = None
     ruc: str | None = None
     transaction_date: date
-    category_id: uuid.UUID
+    category_id: uuid.UUID | None = None
     wallet_id: uuid.UUID
 
 

@@ -157,6 +157,7 @@ def evaluate_expense(
     if (
         transaction.type != TransactionType.GASTO
         or transaction.status != TransactionStatus.CONFIRMADA
+        or transaction.category_id is None
     ):
         return []
 

@@ -474,6 +474,10 @@ class Transaction(Base):
             name="fk_transactions_wallet_user",
         ),
         CheckConstraint("amount > 0", name="chk_transactions_amount"),
+        CheckConstraint(
+            "type = 'INGRESO' OR category_id IS NOT NULL",
+            name="chk_transactions_income_category",
+        ),
         Index("idx_transactions_user_date", "user_id", text("transacted_at DESC")),
         Index("idx_transactions_wallet_id", "wallet_id"),
         Index("idx_transactions_category", "category_id", "transacted_at"),
@@ -502,8 +506,8 @@ class Transaction(Base):
         nullable=False,
     )
     wallet_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    category_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("categories.category_id"), nullable=False
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("categories.category_id"), nullable=True
     )
     amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
     type: Mapped[TransactionType] = mapped_column(
@@ -538,7 +542,7 @@ class Transaction(Base):
         primaryjoin="Wallet.wallet_id == Transaction.wallet_id",
         foreign_keys="Transaction.wallet_id",
     )
-    category: Mapped[Category] = relationship(back_populates="transactions")
+    category: Mapped[Category | None] = relationship(back_populates="transactions")
 
     @validates("amount")
     def _validate_amount(
@@ -578,11 +582,15 @@ class Transaction(Base):
             "amount": f"{quantize_money(self.amount):.2f}",
             "currency": self.currency.value,
             "concept": self.concept,
-            "category": {
-                "id": str(self.category_id),
-                "name": self.category.name if self.category else None,
-                "source": category_source,
-            },
+            "category": (
+                {
+                    "id": str(self.category_id),
+                    "name": self.category.name,
+                    "source": category_source,
+                }
+                if self.category is not None
+                else None
+            ),
             "wallet": {
                 "id": str(self.wallet_id),
                 "name": self.wallet.name if self.wallet else None,

@@ -15,7 +15,7 @@ export function makeVoiceDraft(preview = makeVoicePreview()): TransactionDraft {
   return {
     type: extracted.type, amount: extracted.amount ?? '', currency: extracted.currency,
     concept: extracted.concept, transaction_date: extracted.transaction_date,
-    category_id: extracted.category.id, wallet_id: extracted.wallet_id ?? testWallet.id,
+    category_id: extracted.category?.id ?? null, wallet_id: extracted.wallet_id ?? testWallet.id,
     merchant: extracted.merchant ?? '', ruc: extracted.ruc ?? '',
   };
 }
@@ -25,7 +25,7 @@ export function makeSavedVoiceResponse(draft = makeVoiceDraft()): SavedTransacti
     transaction: {
       id: 'saved-cu03-1', type: draft.type, amount: draft.amount, currency: draft.currency,
       concept: draft.concept, transaction_date: draft.transaction_date, wallet_id: draft.wallet_id,
-      category: { ...foodCategory, id: draft.category_id, type: draft.type },
+      category: draft.category_id ? { ...foodCategory, id: draft.category_id, type: draft.type } : null,
     },
     wallet_name: testWallet.name,
     alerts: [],

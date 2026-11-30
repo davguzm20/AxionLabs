@@ -174,9 +174,56 @@ def test_income_increases_balance(
     body = response.json()
     assert body["transaction"]["type"] == "INCOME"
     assert body["transaction"]["amount"] == "1200.00"
+    assert body["transaction"]["category"] is None
     assert body["wallet_balance"] == "1400.00"
     assert wallet.current_balance == Decimal("1400.00")
     assert saved_transactions[0].type == TransactionType.INGRESO
+    assert saved_transactions[0].category_id is None
+
+
+def test_confirmed_draft_discards_income_category_and_requires_expense_category(
+    client, users, wallets, categories, saved_transactions
+) -> None:
+    user = create_user(users)
+    wallet = add_wallet(wallets, user)
+    category = add_category(categories, "Alimentación")
+    token = login(client).json()["access_token"]
+    payload = {
+        "amount": "15.00",
+        "currency": "PEN",
+        "concept": "Movimiento",
+        "occurred_at": "2026-10-27T12:00:00-05:00",
+        "wallet_id": str(wallet.wallet_id),
+        "source": "text",
+    }
+
+    income = client.post(
+        CONFIRMED_URL,
+        json=payload | {
+            "type": "income",
+            "category_id": str(category.category_id),
+        },
+        headers=bearer(token),
+    )
+    assert income.status_code == 201
+    assert income.json()["transaction"]["category"] is None
+    assert saved_transactions[-1].category_id is None
+
+    missing_expense_category = client.post(
+        CONFIRMED_URL,
+        json=payload | {"type": "expense", "category_id": None},
+        headers=bearer(token),
+    )
+    assert missing_expense_category.status_code == 422
+    assert error_code(missing_expense_category) == "INVALID_CATEGORY"
+
+    expense = client.post(
+        CONFIRMED_URL,
+        json=payload | {"type": "expense", "category_id": str(category.category_id)},
+        headers=bearer(token),
+    )
+    assert expense.status_code == 201
+    assert expense.json()["transaction"]["category"]["id"] == str(category.category_id)
 
 
 @pytest.mark.parametrize(

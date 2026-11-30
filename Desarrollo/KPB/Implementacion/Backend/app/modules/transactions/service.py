@@ -139,11 +139,13 @@ def create_text_preview(
         )
     tx_type = "INCOME" if extracted.type == "INCOME" else "EXPENSE"
     concept = (extracted.concept or raw_text)[:200]
-    suggestion = categories_service.suggest_category(
-        db,
-        user,
-        CategorySuggestRequest(type=tx_type, concept=concept, merchant=extracted.merchant),
-    )
+    suggestion = None
+    if tx_type == "EXPENSE":
+        suggestion = categories_service.suggest_category(
+            db,
+            user,
+            CategorySuggestRequest(type=tx_type, concept=concept, merchant=extracted.merchant),
+        )
     amount = f"{extracted.amount:.2f}" if extracted.amount and extracted.amount > 0 else None
     tx_date = (extracted.transaction_date or datetime.now(LIMA_TZ).date()).isoformat()
     currency = (extracted.currency or wallet.currency.value).upper()
@@ -159,10 +161,14 @@ def create_text_preview(
             merchant=extracted.merchant,
             ruc=None,
             transaction_date=tx_date,
-            category=CategoryInfo(
-                id=suggestion.category.id,
-                name=suggestion.category.name,
-                icon=suggestion.category.icon or "tag",
+            category=(
+                CategoryInfo(
+                    id=suggestion.category.id,
+                    name=suggestion.category.name,
+                    icon=suggestion.category.icon or "tag",
+                )
+                if suggestion is not None
+                else None
             ),
         ),
         confidence=round(min(max(extracted.confidence, 0.0), 1.0), 2),
@@ -233,15 +239,19 @@ def create_from_confirmed_draft(
     tx_date = transacted_at.date()
     _validate_transaction_date(tx_date)
 
-    category = repository.get_category_by_id(db, user.user_id, data.category_id)
-    if category is None:
-        raise AppError(422, "INVALID_CATEGORY", "Selecciona una categoría válida.")
-
     is_income = data.type == "income"
+    category = None
+    if not is_income:
+        if data.category_id is None:
+            raise AppError(422, "INVALID_CATEGORY", "Selecciona una categoría válida.")
+        category = repository.get_category_by_id(db, user.user_id, data.category_id)
+        if category is None:
+            raise AppError(422, "INVALID_CATEGORY", "Selecciona una categoría válida.")
+
     transaction = Transaction(
         user_id=user.user_id,
         wallet_id=wallet.wallet_id,
-        category_id=category.category_id,
+        category_id=category.category_id if category is not None else None,
         amount=amount,
         type=TransactionType.INGRESO if is_income else TransactionType.GASTO,
         currency=wallet.currency,
@@ -266,14 +276,22 @@ def create_from_confirmed_draft(
             concept=transaction.concept,
             transaction_date=tx_date.isoformat(),
             wallet_id=wallet.wallet_id,
-            category=CategoryInfo(id=category.category_id, name=category.name, icon="tag"),
+            category=(
+                CategoryInfo(id=category.category_id, name=category.name, icon="tag")
+                if category is not None
+                else None
+            ),
             source="TEXT",
             needs_review=False,
             created_at=(transaction.created_at or transacted_at).isoformat(),
         ),
         wallet_balance=f"{wallet.current_balance:.2f}",
         alerts=alerts,
-        message=f"Listo, registré {symbol} {transaction.amount:.2f} en {category.name}.",
+        message=(
+            f"Listo, registré {symbol} {transaction.amount:.2f} como ingreso."
+            if category is None
+            else f"Listo, registré {symbol} {transaction.amount:.2f} en {category.name}."
+        ),
     )
 
 
@@ -338,19 +356,22 @@ def create_from_text(
     tx_date = extracted.transaction_date or datetime.now(LIMA_TZ).date()
     _validate_transaction_date(tx_date)
 
-    # 7. Asignar categoría (CU05)
+    is_income = extracted.type == "INCOME"
+
+    # 7. Asignar categoría (CU05) solo para gastos.
     category = None
     needs_review = False
 
-    if extracted.concept:
-        category = repository.get_category_by_name(db, user.user_id, extracted.concept)
+    if not is_income:
+        if extracted.concept:
+            category = repository.get_category_by_name(db, user.user_id, extracted.concept)
 
-    if category is None or extracted.confidence < 0.60:
-        category = repository.get_fallback_category(db, user.user_id)
-        needs_review = True
+        if category is None or extracted.confidence < 0.60:
+            category = repository.get_fallback_category(db, user.user_id)
+            needs_review = True
 
     # 8. Determinar tipo y delta para el saldo del monedero
-    if extracted.type == "INCOME":
+    if is_income:
         tx_type = TransactionType.INGRESO
         balance_delta = extracted.amount
     else:
@@ -365,7 +386,7 @@ def create_from_text(
     transaction = Transaction(
         user_id=user.user_id,
         wallet_id=wallet.wallet_id,
-        category_id=category.category_id,
+        category_id=category.category_id if category is not None else None,
         amount=extracted.amount,
         type=tx_type,
         currency=wallet.currency,
@@ -387,7 +408,10 @@ def create_from_text(
     created_at_iso = transaction.created_at.isoformat() if transaction.created_at else transacted_datetime.isoformat()
 
     message = (
-        f"Registré {symbol} {formatted_amount} en {category.name}. "
+        f"Registré {symbol} {formatted_amount} como ingreso. "
+        "Si algo no está bien, puedes corregirlo."
+        if category is None
+        else f"Registré {symbol} {formatted_amount} en {category.name}. "
         "Si algo no está bien, puedes corregirlo."
     )
 
@@ -401,10 +425,14 @@ def create_from_text(
             merchant=extracted.merchant,
             transaction_date=formatted_date,
             wallet_id=wallet.wallet_id,
-            category=CategoryInfo(
-                id=category.category_id,
-                name=category.name,
-                icon="tag",
+            category=(
+                CategoryInfo(
+                    id=category.category_id,
+                    name=category.name,
+                    icon="tag",
+                )
+                if category is not None
+                else None
             ),
             source="TEXT",
             needs_review=needs_review,
@@ -427,6 +455,9 @@ def correct_transaction(
     if transaction is None:
         raise AppError(404, "TRANSACTION_NOT_FOUND", "Transacción no encontrada.")
 
+    if transaction.type == TransactionType.INGRESO and data.category_id is not None:
+        raise AppError(422, "INVALID_CATEGORY", "Los ingresos no tienen categoría.")
+
     if data.category_id is not None:
         category = repository.get_category_by_id(db, user.user_id, data.category_id)
         if category is None:
@@ -441,7 +472,11 @@ def correct_transaction(
     db.commit()
     db.refresh(transaction)
 
-    current_category = repository.get_category_by_id(db, user.user_id, transaction.category_id)
+    current_category = (
+        repository.get_category_by_id(db, user.user_id, transaction.category_id)
+        if transaction.category_id is not None
+        else None
+    )
     cat_name = current_category.name if current_category else "Otros"
 
     tx_date_str = transaction.transacted_at.date().isoformat()
@@ -456,10 +491,14 @@ def correct_transaction(
         merchant=None,
         transaction_date=tx_date_str,
         wallet_id=transaction.wallet_id,
-        category=CategoryInfo(
-            id=transaction.category_id,
-            name=cat_name,
-            icon="tag",
+        category=(
+            CategoryInfo(
+                id=transaction.category_id,
+                name=current_category.name if current_category else "Otros",
+                icon="tag",
+            )
+            if transaction.category_id is not None
+            else None
         ),
         source=_SOURCE_MAP.get(transaction.source_type, "TEXT"),
         needs_review=False,
@@ -659,13 +698,16 @@ def confirm_receipt(
         raise AppError(422, "INVALID_DATE", "Formato de fecha no válido. Usa YYYY-MM-DD.")
     _validate_transaction_date(tx_date)
 
-    # 6. Validar categoría
-    category = repository.get_category_by_id(db, user.user_id, data.category_id)
-    if category is None:
-        raise AppError(422, "INVALID_CATEGORY", "La categoría seleccionada no existe o no es válida.")
-
     # 7. Determinar tipo y saldo
     is_income = data.type.upper() == "INCOME"
+    category = None
+    if not is_income:
+        if data.category_id is None:
+            raise AppError(422, "INVALID_CATEGORY", "La categoría seleccionada no existe o no es válida.")
+        category = repository.get_category_by_id(db, user.user_id, data.category_id)
+        if category is None:
+            raise AppError(422, "INVALID_CATEGORY", "La categoría seleccionada no existe o no es válida.")
+
     tx_type = TransactionType.INGRESO if is_income else TransactionType.GASTO
     balance_delta = amount if is_income else -amount
 
@@ -678,7 +720,7 @@ def confirm_receipt(
     transaction = Transaction(
         user_id=user.user_id,
         wallet_id=wallet.wallet_id,
-        category_id=category.category_id,
+        category_id=category.category_id if category is not None else None,
         amount=amount,
         type=tx_type,
         currency=wallet.currency,
@@ -701,7 +743,9 @@ def confirm_receipt(
     formatted_balance = f"{wallet.current_balance:.2f}"
     merchant_info = f" ({data.merchant})" if data.merchant else ""
     message = (
-        f"Registré {symbol} {formatted_amount} en {category.name}{merchant_info} a partir del comprobante."
+        f"Registré {symbol} {formatted_amount} como ingreso{merchant_info} a partir del comprobante."
+        if category is None
+        else f"Registré {symbol} {formatted_amount} en {category.name}{merchant_info} a partir del comprobante."
     )
 
     return TextTransactionResponse(
@@ -714,10 +758,10 @@ def confirm_receipt(
             merchant=data.merchant,
             transaction_date=tx_date.isoformat(),
             wallet_id=wallet.wallet_id,
-            category=CategoryInfo(
-                id=category.category_id,
-                name=category.name,
-                icon="tag",
+            category=(
+                CategoryInfo(id=category.category_id, name=category.name, icon="tag")
+                if category is not None
+                else None
             ),
             source="RECEIPT",
             needs_review=False,
@@ -787,11 +831,13 @@ def create_voice_preview(
     )
     tx_type = "INCOME" if extracted.type == "INCOME" else "EXPENSE"
     concept = (extracted.concept or transcript)[:200]
-    suggestion = categories_service.suggest_category(
-        db,
-        user,
-        CategorySuggestRequest(type=tx_type, concept=concept, merchant=extracted.merchant),
-    )
+    suggestion = None
+    if tx_type == "EXPENSE":
+        suggestion = categories_service.suggest_category(
+            db,
+            user,
+            CategorySuggestRequest(type=tx_type, concept=concept, merchant=extracted.merchant),
+        )
 
     # Sin monto el preview igual se muestra: el usuario lo completa antes de confirmar.
     amount = f"{extracted.amount:.2f}" if extracted.amount and extracted.amount > 0 else None
@@ -818,10 +864,14 @@ def create_voice_preview(
             merchant=extracted.merchant,
             ruc=None,
             transaction_date=tx_date,
-            category=CategoryInfo(
-                id=suggestion.category.id,
-                name=suggestion.category.name,
-                icon=suggestion.category.icon or "tag",
+            category=(
+                CategoryInfo(
+                    id=suggestion.category.id,
+                    name=suggestion.category.name,
+                    icon=suggestion.category.icon or "tag",
+                )
+                if suggestion is not None
+                else None
             ),
         ),
         confidence=round(min(max(extracted.confidence, 0.0), 1.0), 2),
@@ -897,17 +947,21 @@ def _save_voice_transaction(
         )
     _validate_transaction_date(data.transaction_date)
 
-    category = repository.get_category_by_id(db, user.user_id, data.category_id)
-    if category is None:
-        raise AppError(422, "INVALID_CATEGORY", "Selecciona una categoría válida.")
-
     is_income = data.type == "INCOME"
+    category = None
+    if not is_income:
+        if data.category_id is None:
+            raise AppError(422, "INVALID_CATEGORY", "Selecciona una categoría válida.")
+        category = repository.get_category_by_id(db, user.user_id, data.category_id)
+        if category is None:
+            raise AppError(422, "INVALID_CATEGORY", "Selecciona una categoría válida.")
+
     tx_date = data.transaction_date
     transacted_at = datetime(tx_date.year, tx_date.month, tx_date.day, 12, tzinfo=LIMA_TZ)
     transaction = Transaction(
         user_id=user.user_id,
         wallet_id=wallet.wallet_id,
-        category_id=category.category_id,
+        category_id=category.category_id if category is not None else None,
         amount=amount,
         type=TransactionType.INGRESO if is_income else TransactionType.GASTO,
         currency=wallet.currency,
@@ -932,14 +986,22 @@ def _save_voice_transaction(
             merchant=data.merchant,
             transaction_date=tx_date.isoformat(),
             wallet_id=wallet.wallet_id,
-            category=CategoryInfo(id=category.category_id, name=category.name, icon="tag"),
+            category=(
+                CategoryInfo(id=category.category_id, name=category.name, icon="tag")
+                if category is not None
+                else None
+            ),
             source="VOICE",
             needs_review=False,
             created_at=(transaction.created_at or transacted_at).isoformat(),
         ),
         wallet_balance=f"{wallet.current_balance:.2f}",
         alerts=alerts,
-        message=f"Listo, registré {symbol} {transaction.amount:.2f} en {category.name}.",
+        message=(
+            f"Listo, registré {symbol} {transaction.amount:.2f} como ingreso."
+            if category is None
+            else f"Listo, registré {symbol} {transaction.amount:.2f} en {category.name}."
+        ),
     )
 
 
@@ -968,7 +1030,13 @@ def _parse_tx_type_filter(tx_type: str | None) -> TransactionType | None:
 
 def _to_transaction_out(transaction: Transaction) -> TransactionOut:
     """Serializa una entidad Transaction al esquema TransactionOut."""
-    cat_name = transaction.category.name if transaction.category else "Otros"
+    category = None
+    if transaction.category_id is not None:
+        category = CategoryInfo(
+            id=transaction.category_id,
+            name=transaction.category.name if transaction.category else "Otros",
+            icon="tag",
+        )
     tx_date_str = transaction.transacted_at.date().isoformat()
     created_str = transaction.created_at.isoformat() if transaction.created_at else tx_date_str
     return TransactionOut(
@@ -980,11 +1048,7 @@ def _to_transaction_out(transaction: Transaction) -> TransactionOut:
         merchant=None,
         transaction_date=tx_date_str,
         wallet_id=transaction.wallet_id,
-        category=CategoryInfo(
-            id=transaction.category_id,
-            name=cat_name,
-            icon="tag",
-        ),
+        category=category,
         source=_SOURCE_MAP.get(transaction.source_type, "TEXT"),
         needs_review=False,
         created_at=created_str,

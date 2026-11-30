@@ -60,7 +60,7 @@ CREATE TABLE transactions (
     transaction_id  UUID                    PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         UUID                    NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     wallet_id       UUID                    NOT NULL,
-    category_id     UUID                    NOT NULL REFERENCES categories(category_id),
+    category_id     UUID                    REFERENCES categories(category_id),
     amount          NUMERIC(12,2)           NOT NULL,
     type            transaction_type_enum   NOT NULL,
     currency        currency_enum           NOT NULL,
@@ -74,7 +74,8 @@ CREATE TABLE transactions (
     updated_at      TIMESTAMPTZ             NOT NULL DEFAULT now(),
 
     CONSTRAINT fk_transactions_wallet_user FOREIGN KEY (wallet_id, user_id) REFERENCES wallets(wallet_id, user_id),
-    CONSTRAINT chk_transactions_amount     CHECK (amount > 0)
+    CONSTRAINT chk_transactions_amount          CHECK (amount > 0),
+    CONSTRAINT chk_transactions_income_category CHECK (type = 'INGRESO' OR category_id IS NOT NULL)
 );
 
 CREATE TABLE budgets (
@@ -162,6 +163,15 @@ CREATE TRIGGER trg_alerts_updated_at       BEFORE UPDATE ON alerts       FOR EAC
 CREATE OR REPLACE FUNCTION check_category_owner()
 RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.category_id IS NULL THEN
+        IF TG_TABLE_NAME = 'transactions' THEN
+            IF NEW.type = 'INGRESO' THEN
+                RETURN NEW;
+            END IF;
+        END IF;
+        RAISE EXCEPTION 'La categoria es obligatoria para %', TG_TABLE_NAME;
+    END IF;
+
     IF NOT EXISTS (
         SELECT 1 FROM categories
         WHERE category_id = NEW.category_id

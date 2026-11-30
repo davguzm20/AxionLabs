@@ -147,7 +147,7 @@ def confirm_body(preview: dict, category, wallet, **changes) -> dict:
         "currency": "PEN",
         "concept": "menú",
         "transaction_date": TODAY.isoformat(),
-        "category_id": str(category.category_id),
+        "category_id": str(category.category_id) if category is not None else None,
         "wallet_id": str(wallet.wallet_id),
     } | changes
 
@@ -425,8 +425,52 @@ def test_confirm_saves_edited_values(db, scenario, api) -> None:
         TransactionType.INGRESO,
         "Reembolso",
     )
-    assert saved.category_id == others.category_id
+    assert saved.category_id is None
     assert db.get(Wallet, wallet.wallet_id).current_balance == Decimal("1018.50")
+
+
+def test_voice_income_is_saved_without_category_and_expense_requires_one(
+    db, scenario, api, heard, monkeypatch
+) -> None:
+    user, wallet, food, _ = scenario
+    heard["text"] = "Gané 200 en la lotería"
+    monkeypatch.setattr(
+        service,
+        "extract_transaction_from_text",
+        lambda **kwargs: extractor._extract_with_mock(
+            kwargs["text"], TODAY.isoformat(), kwargs["default_currency"]
+        ),
+    )
+    preview = upload(api).json()
+    assert (preview["extracted"]["type"], preview["extracted"]["category"]) == (
+        "INCOME",
+        None,
+    )
+
+    income = api.post(
+        CONFIRM_URL,
+        json=confirm_body(preview, None, wallet, type="INCOME"),
+    )
+    assert income.status_code == 201
+    assert income.json()["transaction"]["category"] is None
+    db.expire_all()
+    saved_income = db.execute(select(Transaction)).scalars().one()
+    assert saved_income.category_id is None
+
+    next_preview = upload(api).json()
+    missing_category = api.post(
+        CONFIRM_URL,
+        json=confirm_body(next_preview, None, wallet, type="EXPENSE"),
+    )
+    assert missing_category.status_code == 422
+    assert error_code(missing_category) == "INVALID_CATEGORY"
+
+    with_category = api.post(
+        CONFIRM_URL,
+        json=confirm_body(next_preview, food, wallet, type="EXPENSE"),
+    )
+    assert with_category.status_code == 201
+    assert with_category.json()["transaction"]["category"]["id"] == str(food.category_id)
 
 
 @pytest.mark.cp("CP-VOZ-13")

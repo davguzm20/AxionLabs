@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from app.core.errors import AppError
 from app.database import get_db
-from app.entities import SourceType, Transaction
+from app.entities import SourceType, Transaction, TransactionType
 from app.integrations.ai import vision
 from app.integrations.redis.previews import ReceiptPreviewStore, get_preview_store
 from app.main import app
@@ -272,6 +272,34 @@ def test_receipt_confirm_persists_ocr_transaction(db, scenario, previews) -> Non
     assert saved.source_input == "TOTAL S/ 45.90"
     assert wallet.current_balance == Decimal("1000.00") - Decimal("45.90")
     assert previews.get(preview_id, user.user_id) is None
+
+
+def test_receipt_confirmation_income_discards_category(db, scenario, previews) -> None:
+    user, wallet, _ = scenario
+    preview_id = uuid.uuid4()
+    previews.save(preview_id, user.user_id, {"ocr_text": "Devolución S/ 45.90"})
+
+    response = service.confirm_receipt(
+        db,
+        user,
+        ReceiptConfirmRequest(
+            preview_id=preview_id,
+            type="INCOME",
+            amount="45.90",
+            currency="PEN",
+            concept="Devolución",
+            transaction_date=TODAY.isoformat(),
+            category_id=None,
+            wallet_id=wallet.wallet_id,
+        ),
+        previews,
+    )
+
+    db.expire_all()
+    saved = db.execute(select(Transaction)).scalars().one()
+    assert response.transaction.category is None
+    assert saved.type == TransactionType.INGRESO
+    assert saved.category_id is None
 
 
 def test_receipt_confirm_rejects_used_preview(db, scenario, previews) -> None:

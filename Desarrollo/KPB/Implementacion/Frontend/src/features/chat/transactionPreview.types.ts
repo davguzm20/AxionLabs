@@ -40,7 +40,7 @@ export type TransactionDraft = {
   currency: string;
   concept: string;
   transaction_date: string;
-  category_id: string;
+  category_id: string | null;
   wallet_id: string;
   merchant?: string | null;
   ruc?: string | null;
@@ -60,7 +60,7 @@ export type TransactionPreview = {
     ruc?: string | null;
     transaction_date: string;
     wallet_id?: string | null;
-    category: CategoryChoice;
+    category: CategoryChoice | null;
   };
   confidence: number;
   requires_confirmation: true;
@@ -75,7 +75,7 @@ export type SavedTransactionResponse = {
     concept: string;
     transaction_date: string;
     wallet_id: string;
-    category: CategoryChoice;
+    category: CategoryChoice | null;
   };
   wallet_name?: string;
   alerts: LegacyBudgetAlert[];
@@ -91,7 +91,7 @@ export type Api10SavedTransaction = {
   occurred_at: string;
   source?: string;
   wallet: { id: string; name: string };
-  category: CategoryChoice;
+  category: CategoryChoice | null;
 };
 
 export type Api10SavedTransactionResponse = {
@@ -99,7 +99,7 @@ export type Api10SavedTransactionResponse = {
   confirmation_message?: string;
   balances?: {
     wallet: { id: string; balance: string };
-    category: { id: string; spent_month: string };
+    category: { id: string; spent_month: string } | null;
   };
   budget_alert: BudgetAlert | null;
 };

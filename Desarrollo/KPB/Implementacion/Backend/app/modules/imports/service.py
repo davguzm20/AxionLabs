@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.database import get_sessionmaker
 from app.entities import (
+    Category,
     Currency,
     ImportBatch,
     ImportStatus,
@@ -155,7 +156,6 @@ class _Chunk:
 class _Context:
     def __init__(self, db: Session, user: User) -> None:
         categories_repository.ensure_default_categories(db, user.user_id)
-        self.fallback = categories_repository.get_fallback_category(db, user.user_id)
         db.commit()  # nada de esto debe perderse si un chunk se revierte
         self.db, self.user = db, user
         self.categories = {
@@ -164,8 +164,16 @@ class _Context:
                 db, user.user_id, include_system=False
             )
         }
+        self._fallback: Category | None = None
         self.wallets: dict[str, Wallet] = {}
         self.seen: Counter = Counter()
+
+    def fallback_category(self) -> Category:
+        if self._fallback is None:
+            self._fallback = categories_repository.get_fallback_category(
+                self.db, self.user.user_id
+            )
+        return self._fallback
 
     def start_chunk(self) -> None:
         # Cada chunk vuelve a bloquear y recargar sus monederos: el bloqueo del
@@ -174,6 +182,7 @@ class _Context:
 
     def reset(self, seen_snapshot: Counter) -> None:
         self.wallets.clear()  # pudo crearse dentro del chunk revertido
+        self._fallback = None
         self.seen = Counter(seen_snapshot)
 
     def category_for(self, row: ParsedRow):
@@ -231,16 +240,18 @@ def _process_chunk(ctx: _Context, chunk: list[ParsedRow]) -> _Chunk:
         if digest in existing:
             result.duplicated += 1
             continue
-        category = ctx.category_for(row)
-        if category is None:
-            category = ctx.fallback
-            result.fallback += 1
         is_income = row.tx_type == "INGRESO"
+        category = None
+        if not is_income:
+            category = ctx.category_for(row)
+            if category is None:
+                category = ctx.fallback_category()
+                result.fallback += 1
         created.append(
             Transaction(
                 user_id=ctx.user.user_id,
                 wallet_id=wallet.wallet_id,
-                category_id=category.category_id,
+                category_id=category.category_id if category is not None else None,
                 amount=row.amount,
                 type=TransactionType.INGRESO if is_income else TransactionType.GASTO,
                 currency=wallet.currency,

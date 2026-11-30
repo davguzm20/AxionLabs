@@ -18,7 +18,7 @@ export interface HistoryTransaction {
   ruc?: string | null;
   transaction_date: string;
   wallet_id: string;
-  category: HistoryCategory;
+  category: HistoryCategory | null;
   source: HistoryTransactionSource;
   needs_review?: boolean;
   category_confidence?: number | null;

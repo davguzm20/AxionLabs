@@ -327,6 +327,31 @@ def test_consumption_only_counts_matching_expenses(db, scenario, api) -> None:
     assert body["consumed"] == "120.00"
 
 
+def test_income_without_category_is_ignored_by_budget_consumption_and_alerts(
+    db, scenario, api
+) -> None:
+    user, wallet, category = scenario
+    budget = make_budget(db, user, category, thresholds=(80,), amount="100.00")
+    income = Transaction(
+        user_id=user.user_id,
+        wallet_id=wallet.wallet_id,
+        category_id=None,
+        amount=Decimal("500.00"),
+        type=TransactionType.INGRESO,
+        currency=wallet.currency,
+        transacted_at=datetime(2026, 10, 27, 12, tzinfo=LIMA),
+        status=TransactionStatus.CONFIRMADA,
+        source_type=SourceType.TEXTO,
+    )
+    db.add(income)
+    db.commit()
+
+    body = api.get(f"{URL}/{budget.budget_id}").json()
+
+    assert body["consumed"] == "0.00"
+    assert evaluate_expense(db, income, today=TODAY) == []
+
+
 def test_pending_transactions_do_not_consume(db, scenario, api) -> None:
     _, wallet, category = scenario
     record(db, wallet, category, "100.00").status = TransactionStatus.PENDIENTE
