@@ -81,8 +81,6 @@ Ejemplos:
 # Backend local
 VITE_API_BASE_URL=http://localhost:8000/api/v1
 
-# Backend desplegado
-VITE_API_BASE_URL=https://axionlabs-oclp.onrender.com/api/v1
 ```
 
 > Vite lee los archivos `.env` solo al arrancar. Si cambias una variable,
@@ -162,11 +160,6 @@ nuevo deploy en Render y en Vercel.
    - Start: `uv run uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 4. En **Environment**, carga **todas** las variables del backend de la tabla anterior.
 5. En `CORS_ORIGINS` incluye la URL de Vercel y, si lo necesitas, `http://localhost:5173`:
-
-   ```
-   CORS_ORIGINS=https://kpb-frontend.vercel.app,http://localhost:5173
-   ```
-
 6. Cuando termine el deploy, abre `https://<tu-servicio>.onrender.com/health` y
    confirma el campo `version`. Si no aparece o es antigua, Render sigue con el código viejo.
 
