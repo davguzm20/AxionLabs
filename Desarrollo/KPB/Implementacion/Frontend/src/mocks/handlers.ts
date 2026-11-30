@@ -2,6 +2,7 @@ import { http, HttpResponse } from 'msw';
 import type { Wallet } from '../features/wallets/types/wallet.types';
 import type { Budget, BudgetCreatePayload, BudgetPeriodType, BudgetStatus, BudgetThreshold, Currency } from '../features/budgets/types/budget.types';
 import type { UserNotification } from '../features/notifications/types/notification.types';
+import type { ImportBatch, ImportPreview } from '../features/import/types/import.types';
 import { budgetToday, getCurrentBudgetPeriod, validBudgetDate } from './budgetPeriods';
 
 function readStored<T>(key: string, fallback: T): T {
@@ -24,7 +25,7 @@ type MockTransaction = {
   transaction_date: string;
   wallet_id: string;
   category: MockCategory;
-  source: 'TEXT' | 'MANUAL' | 'VOICE' | 'RECEIPT';
+  source: 'TEXT' | 'MANUAL' | 'VOICE' | 'RECEIPT' | 'IMPORT';
   needs_review?: boolean;
   created_at?: string;
 };
@@ -52,6 +53,7 @@ const categoryCatalog = readStored<MockCategory[]>('mock_categories_v1', categor
 const savedTransactions = new Map<string, MockTransaction>(readStored<MockTransaction[]>('mock_transactions_v1', createSeedTransactions()).map((transaction) => [transaction.id, transaction]));
 const savedTextResponses = new Map<string, unknown>();
 const savedTransactionResponses = new Map<string, unknown>();
+const savedImportBatches = new Map<string, ImportBatch>();
 let transactionPostCallCount = 0;
 const recoveryIds = new Set<string>();
 const resetTokens = new Set<string>();
@@ -228,6 +230,7 @@ export function resetBudgetMocks() {
   savedBudgets = createSeedBudgets();
   savedTextResponses.clear();
   savedTransactionResponses.clear();
+  savedImportBatches.clear();
   transactionPostCallCount = 0;
   resetWalletMocks();
   savedNotifications = [];
@@ -520,6 +523,90 @@ export const handlers = [
     categoryCatalog.push(category);
     persistMockBudgets();
     return HttpResponse.json(category, { status: 201 });
+  }),
+  http.post('*/transactions/import/preview', async ({ request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const formData = await request.formData();
+    const file = formData.get('file');
+    if (!file || typeof file === 'string') return mockErrorResponse(422, 'INVALID_FILE_FORMAT', 'Selecciona un archivo .xlsx o .csv válido.');
+    if (!/\.(xlsx|csv)$/iu.test(file.name)) return mockErrorResponse(415, 'UNSUPPORTED_MEDIA_TYPE', 'El formato debe ser .xlsx o .csv.');
+    if (file.size > 5 * 1024 * 1024) return mockErrorResponse(413, 'FILE_TOO_LARGE', 'El archivo no puede superar los 5 MB.');
+    const preview: ImportPreview = {
+      headers: ['Fecha', 'Importe', 'Tipo', 'Concepto', 'Categoría', 'Monedero', 'Moneda'],
+      sample_rows: [
+        ['2026-11-01', '15.00', 'Gasto', 'Almuerzo', 'Alimentación', 'BCP', 'PEN'],
+        ['2026-11-02', '45.50', 'Gasto', 'Transporte', 'Transporte', 'BCP', 'PEN'],
+      ],
+    };
+    return HttpResponse.json(preview);
+  }),
+  http.get('*/transactions/import', ({ request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const data = [...savedImportBatches.values()]
+      .sort((first, second) => second.created_at.localeCompare(first.created_at));
+    return HttpResponse.json({ data });
+  }),
+  http.post('*/transactions/import', async ({ request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const hasActiveBatch = [...savedImportBatches.values()].some((batch) => batch.status === 'PENDING' || batch.status === 'PROCESSING');
+    if (hasActiveBatch) return mockErrorResponse(409, 'IMPORT_IN_PROGRESS', 'Ya hay una importación en curso.');
+    const formData = await request.formData();
+    const file = formData.get('file');
+    if (!file || typeof file === 'string') return mockErrorResponse(422, 'INVALID_FILE_FORMAT', 'Selecciona un archivo .xlsx o .csv válido.');
+    if (!/\.(xlsx|csv)$/iu.test(file.name)) return mockErrorResponse(415, 'UNSUPPORTED_MEDIA_TYPE', 'El formato debe ser .xlsx o .csv.');
+    if (file.size > 5 * 1024 * 1024) return mockErrorResponse(413, 'FILE_TOO_LARGE', 'El archivo no puede superar los 5 MB.');
+    let parsedMapping: unknown;
+    try {
+      parsedMapping = JSON.parse(String(formData.get('mapping'))) as unknown;
+    } catch {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'El mapeo de columnas no es válido.');
+    }
+    if (!parsedMapping || typeof parsedMapping !== 'object' || Array.isArray(parsedMapping)) {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'El mapeo de columnas no es válido.');
+    }
+    const mapping = parsedMapping as Record<string, unknown>;
+    if (['fecha', 'monto', 'tipo', 'concepto'].some((field) => typeof mapping[field] !== 'string' || !mapping[field])) {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'Asigna fecha, monto, tipo y concepto.');
+    }
+    const mappedColumns = Object.values(mapping).filter((column): column is string => typeof column === 'string');
+    if (new Set(mappedColumns).size !== mappedColumns.length) {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'No repitas columnas en el mapeo.');
+    }
+    const batch: ImportBatch = {
+      id: crypto.randomUUID(),
+      filename: file.name,
+      status: 'PENDING',
+      total_rows: 2,
+      processed_rows: 0,
+      created: 0,
+      duplicated: 0,
+      failed: 0,
+      assigned_to_others: 0,
+      errors: [],
+      created_at: new Date().toISOString(),
+      finished_at: null,
+    };
+    savedImportBatches.set(batch.id, batch);
+    return HttpResponse.json(batch, { status: 202 });
+  }),
+  http.get('*/transactions/import/:id', ({ params, request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const savedBatch = savedImportBatches.get(String(params.id));
+    if (!savedBatch) return mockErrorResponse(404, 'IMPORT_NOT_FOUND', 'No encontramos esta importación.');
+    let updatedBatch = savedBatch;
+    if (savedBatch.status === 'PENDING') {
+      updatedBatch = { ...savedBatch, status: 'PROCESSING', processed_rows: 1 };
+    } else if (savedBatch.status === 'PROCESSING') {
+      updatedBatch = {
+        ...savedBatch,
+        status: 'COMPLETED',
+        processed_rows: savedBatch.total_rows,
+        created: savedBatch.total_rows,
+        finished_at: new Date().toISOString(),
+      };
+    }
+    savedImportBatches.set(updatedBatch.id, updatedBatch);
+    return HttpResponse.json(updatedBatch);
   }),
   http.get('*/transactions/summary', ({ request }) => {
     if (!hasSession(request)) return sessionExpired();
