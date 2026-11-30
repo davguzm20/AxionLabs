@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -121,7 +122,7 @@ def api(db, engine, user, monkeypatch):  # noqa: F811
 
 
 def upload(api, data: bytes, name: str = "movs.csv"):
-    return api.post("/api/v1/imports", files={"file": (name, data, "text/csv")})
+    return api.post("/api/v1/transactions/import", files={"file": (name, data, "text/csv")})
 
 
 def batch_of(db, response) -> ImportBatch:  # noqa: F811
@@ -238,7 +239,7 @@ def test_batch_sin_latido_se_cierra_al_consultar(api, db, user):  # noqa: F811
     )
     db.add(stale)
     db.commit()
-    response = api.get(f"/api/v1/imports/{stale.batch_id}")
+    response = api.get(f"/api/v1/transactions/import/{stale.batch_id}")
     assert response.status_code == 200
     assert response.json()["status"] == "FAILED"
     assert response.json()["errors"][-1]["code"] == "BATCH_INTERRUPTED"
@@ -247,3 +248,87 @@ def test_batch_sin_latido_se_cierra_al_consultar(api, db, user):  # noqa: F811
 def test_source_type_import_en_api():
     assert SourceType.from_api("import") is SourceType.IMPORTACION
     assert SourceType.IMPORTACION.api_value == "import"
+
+
+# ---------------------------------------------------------------------------
+# Integración con el frontend: vista previa, mapeo, columnas opcionales
+# ---------------------------------------------------------------------------
+OTHER_HEADER = "Día,Importe,Movimiento,Detalle"
+
+
+def test_parser_solo_exige_columnas_obligatorias():
+    parsed = parser.parse_file(
+        "a.csv", csv_bytes(f"{TODAY},5,GASTO,Pan", header="fecha,monto,tipo,concepto")
+    )
+    row = parsed.rows[0]
+    assert (row.category, row.wallet, row.currency) == (None, "Efectivo", "PEN")
+
+
+def test_parser_mapping_invalido():
+    data = csv_bytes(f"{TODAY},5,GASTO,Pan", header=OTHER_HEADER)
+    for mapping in (
+        {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento"},  # falta concepto
+        {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento", "concepto": "No existe"},
+        {"fecha": "Día", "monto": "Día", "tipo": "Movimiento", "concepto": "Detalle"},
+        {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento", "concepto": "Detalle", "x": "Día"},
+    ):
+        with pytest.raises(AppError) as error:
+            parser.parse_file("a.csv", data, mapping)
+        assert error.value.code == "INVALID_MAPPING"
+
+
+def test_preview_devuelve_columnas_y_muestra_sin_guardar(api, db, user):  # noqa: F811
+    data = csv_bytes(*[f"{TODAY},{i},GASTO,Pan" for i in range(1, 8)], header=OTHER_HEADER)
+    response = api.post(
+        "/api/v1/transactions/import/preview", files={"file": ("x.csv", data, "text/csv")}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["headers"] == OTHER_HEADER.split(",")
+    assert len(body["sample_rows"]) == parser.PREVIEW_ROWS
+    assert body["sample_rows"][0] == [TODAY, "1", "GASTO", "Pan"]
+    assert db.scalars(select(ImportBatch)).first() is None
+
+
+def test_preview_rechaza_formato(api):
+    response = api.post(
+        "/api/v1/transactions/import/preview", files={"file": ("x.pdf", b"%PDF", "x")}
+    )
+    assert response.status_code == 415
+
+
+def test_importa_con_mapping_y_valores_por_defecto(api, db, user):  # noqa: F811
+    mapping = {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento", "concepto": "Detalle",
+               "categoria": ""}
+    response = api.post(
+        "/api/v1/transactions/import",
+        files={"file": ("x.csv", csv_bytes(f"{TODAY},7,GASTO,Taxi", header=OTHER_HEADER), "text/csv")},
+        data={"mapping": json.dumps(mapping)},
+    )
+    assert response.status_code == 202
+    batch = batch_of(db, response)
+    assert (batch.status, batch.created_count, batch.fallback_count) == (
+        ImportStatus.COMPLETED, 1, 1,
+    )
+    tx = transactions(db, user)[0]
+    assert (tx.wallet.name, tx.currency.value, tx.category.name) == ("Efectivo", "PEN", "Otros")
+
+
+def test_mapping_no_json_responde_422(api):
+    response = api.post(
+        "/api/v1/transactions/import",
+        files={"file": ("x.csv", csv_bytes(f"{TODAY},7,GASTO,Taxi,,,"), "text/csv")},
+        data={"mapping": "no-json"},
+    )
+    assert (response.status_code, response.json()["error"]["code"]) == (422, "INVALID_MAPPING")
+
+
+def test_listado_y_detalle_en_ruta_de_transacciones(api, db, user):  # noqa: F811
+    created = upload(api, csv_bytes(f"{TODAY},3,GASTO,Pan,,,"))
+    listed = api.get("/api/v1/transactions/import")
+    assert listed.status_code == 200
+    assert [b["id"] for b in listed.json()["data"]] == [created.json()["id"]]
+
+    tx = transactions(db, user)[0]
+    detail = api.get(f"/api/v1/transactions/{tx.transaction_id}")
+    assert (detail.status_code, detail.json()["source"]) == (200, "IMPORT")

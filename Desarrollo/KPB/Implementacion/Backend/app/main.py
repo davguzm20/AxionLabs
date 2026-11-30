@@ -150,13 +150,14 @@ register_error_handlers(app)
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(preferences_router, prefix="/api/v1")
 app.include_router(categories_router, prefix="/api/v1")
+# Antes que transactions: si no, GET /transactions/import se toma como {transaction_id}.
+app.include_router(imports_router, prefix="/api/v1")
 app.include_router(transactions_router, prefix="/api/v1")
 app.include_router(extractions_router, prefix="/api/v1")
 app.include_router(budgets_router, prefix="/api/v1")
 app.include_router(thresholds_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(wallets_router, prefix="/api/v1")
-app.include_router(imports_router, prefix="/api/v1")
 
 
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)

@@ -461,7 +461,7 @@ def correct_transaction(
             name=cat_name,
             icon="tag",
         ),
-        source="TEXT",
+        source=_SOURCE_MAP.get(transaction.source_type, "TEXT"),
         needs_review=False,
         created_at=created_str,
     )

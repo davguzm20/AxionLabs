@@ -14,6 +14,8 @@ from app.core.errors import AppError
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 1000
 HEADERS = ("fecha", "monto", "tipo", "concepto", "categoria", "monedero", "moneda")
+REQUIRED = ("fecha", "monto", "tipo", "concepto")  # el resto toma Otros, Efectivo y PEN
+PREVIEW_ROWS = 5
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,12 @@ class RowError:
     row_number: int
     code: str
     message: str
+
+
+@dataclass(frozen=True)
+class Preview:
+    headers: list[str]
+    sample_rows: list[list[str]]
 
 
 @dataclass(frozen=True)
@@ -152,18 +160,64 @@ def _parse_row(number: int, cell: dict[str, object]) -> ParsedRow | RowError:
     return ParsedRow(number, tx_date, amount, tx_type, concept, category, wallet, currency)
 
 
-def parse_file(filename: str | None, data: bytes) -> ParsedFile:
+def _read(filename: str | None, data: bytes) -> list[tuple]:
     raw = _read_xlsx(data) if detect_format(filename, data) == "xlsx" else _read_csv(data)
     if not raw:
         raise AppError(422, "INVALID_FILE_FORMAT", "El archivo está vacío.")
-    header = [normalize(c) for c in raw[0]]
-    if not set(HEADERS) <= set(header):
-        raise AppError(422, "INVALID_FILE_FORMAT", "Los encabezados no coinciden con la plantilla.")
-    index = {name: header.index(name) for name in HEADERS}
+    return raw
 
-    body = [
-        (i + 2, r) for i, r in enumerate(raw[1:]) if any(c not in (None, "") for c in r)
-    ]
+
+def _body(raw: list[tuple]) -> list[tuple[int, tuple]]:
+    return [(i + 2, r) for i, r in enumerate(raw[1:]) if any(c not in (None, "") for c in r)]
+
+
+def _text(value: object) -> str:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return "" if value is None else str(value).strip()
+
+
+def preview_file(filename: str | None, data: bytes) -> Preview:
+    """Encabezados y primeras filas del archivo, sin validar ni guardar nada."""
+    raw = _read(filename, data)
+    headers = [_text(c) for c in raw[0]]
+    rows = [[_text(c) for c in r] for _, r in _body(raw)[:PREVIEW_ROWS]]
+    return Preview(headers=headers, sample_rows=rows)
+
+
+def _resolve_columns(header: list[str], mapping: dict[str, str] | None) -> dict[str, int]:
+    """Campo del sistema -> índice de columna. Sin mapping usa los nombres de la plantilla."""
+    normalized = [normalize(c) for c in header]
+    if mapping is None:
+        index = {name: normalized.index(name) for name in HEADERS if name in normalized}
+        if not set(REQUIRED) <= index.keys():
+            raise AppError(
+                422, "INVALID_FILE_FORMAT", "Los encabezados no coinciden con la plantilla."
+            )
+        return index
+    invalid = AppError(422, "INVALID_MAPPING", "El mapeo de columnas no es válido.")
+    if set(mapping) - set(HEADERS) or not set(REQUIRED) <= set(mapping):
+        raise invalid
+    index: dict[str, int] = {}
+    for field, column in mapping.items():
+        key = normalize(column)
+        if not key or key not in normalized:
+            raise invalid
+        index[field] = normalized.index(key)
+    if len(set(index.values())) != len(index):  # dos campos en la misma columna
+        raise invalid
+    return index
+
+
+def parse_file(
+    filename: str | None, data: bytes, mapping: dict[str, str] | None = None
+) -> ParsedFile:
+    raw = _read(filename, data)
+    index = _resolve_columns([_text(c) for c in raw[0]], mapping)
+
+    body = _body(raw)
     if not body:
         raise AppError(422, "INVALID_FILE_FORMAT", "El archivo no contiene movimientos.")
     if len(body) > MAX_ROWS:
@@ -172,7 +226,8 @@ def parse_file(filename: str | None, data: bytes) -> ParsedFile:
     rows: list[ParsedRow] = []
     errors: list[RowError] = []
     for number, cells in body:
-        cell = {k: (cells[i] if i < len(cells) else None) for k, i in index.items()}
+        cell = {k: None for k in HEADERS}
+        cell.update({k: (cells[i] if i < len(cells) else None) for k, i in index.items()})
         result = _parse_row(number, cell)
         (rows if isinstance(result, ParsedRow) else errors).append(result)
     return ParsedFile(total=len(body), rows=rows, errors=errors)

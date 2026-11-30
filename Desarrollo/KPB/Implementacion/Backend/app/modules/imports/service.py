@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import uuid
 from collections import Counter
@@ -73,13 +74,43 @@ def row_hash(user_id: uuid.UUID, wallet_id: uuid.UUID, row: ParsedRow, occurrenc
 # ---------------------------------------------------------------------------
 # Paso síncrono: validar el archivo y crear el batch (responde 202)
 # ---------------------------------------------------------------------------
-def start_import(
-    db: Session, user: User, filename: str | None, data: bytes, limiter: RateLimiter
-) -> tuple[ImportBatch, parser.ParsedFile]:
-    limiter.hit("import", user.user_id, IMPORTS_PER_MINUTE)
+def _check_size(data: bytes) -> None:
     if len(data) > parser.MAX_FILE_BYTES:
         raise AppError(413, "FILE_TOO_LARGE", "El archivo supera los 5 MB.")
-    parsed = parser.parse_file(filename, data)  # extensión, firma, encabezados y filas
+
+
+def parse_mapping(raw: str | None) -> dict[str, str] | None:
+    """El mapping llega como JSON en multipart: {"fecha": "Columna del archivo", ...}."""
+    if raw is None or not raw.strip():
+        return None
+    invalid = AppError(422, "INVALID_MAPPING", "El mapeo de columnas no es válido.")
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        raise invalid from None
+    if not isinstance(value, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    ):
+        raise invalid
+    return {k: v for k, v in value.items() if v.strip()}  # "" = campo opcional sin columna
+
+
+def preview_import(filename: str | None, data: bytes) -> parser.Preview:
+    _check_size(data)
+    return parser.preview_file(filename, data)
+
+
+def start_import(
+    db: Session,
+    user: User,
+    filename: str | None,
+    data: bytes,
+    limiter: RateLimiter,
+    mapping: dict[str, str] | None = None,
+) -> tuple[ImportBatch, parser.ParsedFile]:
+    limiter.hit("import", user.user_id, IMPORTS_PER_MINUTE)
+    _check_size(data)
+    parsed = parser.parse_file(filename, data, mapping)  # extensión, firma, columnas y filas
 
     expire_stale(db, user.user_id)
     in_progress = AppError(409, "IMPORT_IN_PROGRESS", "Ya tienes una importación en curso.")

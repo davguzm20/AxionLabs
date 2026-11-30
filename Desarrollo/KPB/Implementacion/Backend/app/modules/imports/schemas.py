@@ -50,3 +50,8 @@ class ImportBatchOut(BaseModel):
 
 class ImportBatchList(BaseModel):
     data: list[ImportBatchOut]
+
+
+class ImportPreviewOut(BaseModel):
+    headers: list[str]
+    sample_rows: list[list[str]]
