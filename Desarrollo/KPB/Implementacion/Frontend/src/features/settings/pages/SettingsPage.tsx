@@ -115,7 +115,6 @@ export function SettingsPage() {
                 <span className={`pointer-events-none absolute left-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-in-out ${emailNotificationsEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
               </button>
             </div>
-            <p className="border-b border-ink-300 px-4 pb-3 pl-12 text-xs text-ink-500">Las alertas dentro de la app siempre están activas; este ajuste controla el correo.</p>
             {preferencesError && <div role="alert" className="border-b border-ink-300 px-4 py-2 pl-12 text-sm text-danger-600"><p>No pudimos cargar esta preferencia.</p><button type="button" onClick={() => void refetchPreferences()} className="mt-1 min-h-11 font-medium text-brand-700 underline">Reintentar</button></div>}
             {saveError && <p role="alert" className="border-b border-ink-300 px-4 py-2 pl-12 text-sm text-danger-600">No se pudo guardar la preferencia. Inténtalo nuevamente.</p>}
             <div className="flex w-full items-center justify-between p-4">

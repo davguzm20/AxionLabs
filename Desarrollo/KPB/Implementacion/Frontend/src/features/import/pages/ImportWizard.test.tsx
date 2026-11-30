@@ -65,7 +65,7 @@ async function advanceToMapping(headers?: string[]) {
   if (headers) installPreviewHandler(headers);
   const user = await uploadFile();
   await user.click(screen.getByRole('button', { name: 'Analizar archivo' }));
-  await screen.findByRole('heading', { name: 'Mapea las columnas' });
+  await screen.findByRole('heading', { name: 'Previsualiza y asigna las columnas' });
   return user;
 }
 
@@ -107,6 +107,7 @@ describe('ImportWizard', () => {
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
     const user = await advanceToMapping(['Fecha', 'Importe']);
+    expect(screen.getByText('2. Previsualización')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Importar movimientos' }));
     expect(screen.getByRole('alert')).toHaveTextContent('fecha, monto, tipo y concepto');
   });

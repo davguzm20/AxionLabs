@@ -148,10 +148,10 @@ export function ImportWizard() {
           <h1 className="font-semibold text-ink-900">Importar movimientos</h1>
         </header>
 
-        <ol aria-label="Pasos de importación" className="mb-6 grid grid-cols-4 gap-2 text-center text-xs text-ink-600">
-          {['Archivo', 'Mapeo', 'Progreso', 'Resultado'].map((label, index) => (
+        <ol aria-label="Pasos de importación" className="mb-6 grid grid-cols-2 gap-2 text-center text-xs text-ink-600 sm:grid-cols-4">
+          {['Archivo', 'Previsualización', 'Progreso', 'Resultado'].map((label, index) => (
             <li key={label} aria-current={currentStepIndex === index ? 'step' : undefined}
-              className={`rounded-md px-2 py-2 ${currentStepIndex === index ? 'bg-brand-100 font-semibold text-brand-700' : 'bg-white'}`}>
+              className={`min-w-0 break-words rounded-md px-1 py-2 leading-tight ${currentStepIndex === index ? 'bg-brand-100 font-semibold text-brand-700' : 'bg-white'}`}>
               {index + 1}. {label}
             </li>
           ))}
@@ -199,7 +199,7 @@ export function ImportWizard() {
         {step === 'mapping' && preview && (
           <section aria-labelledby="import-mapping-heading" className="space-y-5 rounded-xl border border-ink-300 bg-white p-5 shadow-sm">
             <div>
-              <h2 id="import-mapping-heading" className="text-lg font-semibold text-ink-900">Mapea las columnas</h2>
+              <h2 id="import-mapping-heading" className="text-lg font-semibold text-ink-900">Previsualiza y asigna las columnas</h2>
               <p className="mt-1 text-sm text-ink-600">Los campos con * son obligatorios. Puedes dejar sin asignar los demás.</p>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
