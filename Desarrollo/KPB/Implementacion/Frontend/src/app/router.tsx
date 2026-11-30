@@ -15,6 +15,7 @@ import { BudgetFormPage } from '../features/budgets/pages/BudgetFormPage';
 import { SettingsPage } from '../features/settings/pages/SettingsPage';
 import { NotificationsPage } from '../features/notifications/pages/NotificationsPage';
 import { HistoryPage } from '../features/history/pages/HistoryPage';
+import { ImportWizard } from '../features/import/pages/ImportWizard';
 
 export function AppRoutes() {
   return (
@@ -29,6 +30,7 @@ export function AppRoutes() {
           <Route path="/inicio" element={<ChatPage />} />
           <Route path="/clasificar" element={<ClassificationPage />} />
           <Route path="/historial" element={<HistoryPage />} />
+          <Route path="/importar" element={<ImportWizard />} />
           <Route path="/presupuestos" element={<BudgetsPage />} />
           <Route path="/presupuestos/nuevo" element={<BudgetFormPage />} />
           <Route path="/presupuestos/:budgetId/editar" element={<BudgetFormPage />} />

@@ -1,5 +1,5 @@
 export type HistoryTransactionType = 'EXPENSE' | 'INCOME';
-export type HistoryTransactionSource = 'TEXT' | 'MANUAL' | 'VOICE' | 'RECEIPT';
+export type HistoryTransactionSource = 'TEXT' | 'MANUAL' | 'VOICE' | 'RECEIPT' | 'IMPORT';
 
 export interface HistoryCategory {
   id: string;

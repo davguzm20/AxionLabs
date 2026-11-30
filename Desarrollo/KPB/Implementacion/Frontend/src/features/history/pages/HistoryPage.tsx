@@ -234,7 +234,7 @@ function HistoryDetailPanel({ transactionId, walletNames, categories, onClose, o
               <dt className="text-ink-500">Fecha</dt><dd>{groupLabel(transaction.transaction_date)} · {transaction.transaction_date}</dd>
               <dt className="text-ink-500">Tipo</dt><dd>{transaction.type === 'INCOME' ? 'Ingreso' : 'Gasto'}</dd>
               <dt className="text-ink-500">Monedero</dt><dd>{walletNames.get(transaction.wallet_id) ?? 'Monedero'}</dd>
-              <dt className="text-ink-500">Origen</dt><dd>{({ TEXT: 'Texto', MANUAL: 'Manual', VOICE: 'Voz', RECEIPT: 'Comprobante' } as const)[transaction.source]}</dd>
+              <dt className="text-ink-500">Origen</dt><dd>{({ TEXT: 'Texto', MANUAL: 'Manual', VOICE: 'Voz', RECEIPT: 'Comprobante', IMPORT: 'Importación' } as const)[transaction.source]}</dd>
               {transaction.category_confidence != null && <><dt className="text-ink-500">Confianza de categoría</dt><dd>{Math.round(transaction.category_confidence * 100)}%</dd></>}
             </dl>
 

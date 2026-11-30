@@ -1,4 +1,4 @@
-import { Bell, ChevronRight, DollarSign, Lock, LogOut, PieChart, User } from 'lucide-react';
+import { Bell, ChevronRight, DollarSign, Lock, LogOut, PieChart, Upload, User } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -95,6 +95,10 @@ export function SettingsPage() {
           <div className="flex flex-col overflow-hidden rounded-xl border border-ink-300 bg-white shadow-sm">
             <button type="button" onClick={() => navigate('/presupuestos')} className="flex w-full items-center justify-between border-b border-ink-300 p-4 text-left hover:bg-bg">
               <span className="flex items-center gap-3"><PieChart aria-hidden="true" className="shrink-0 text-gray-600" size={20} /><span className="text-sm font-medium text-gray-800">Presupuestos y alertas</span></span>
+              <ChevronRight aria-hidden="true" className="shrink-0 text-gray-400" size={20} />
+            </button>
+            <button type="button" onClick={() => navigate('/importar')} className="flex w-full items-center justify-between border-b border-ink-300 p-4 text-left hover:bg-bg">
+              <span className="flex items-center gap-3"><Upload aria-hidden="true" className="shrink-0 text-gray-600" size={20} /><span className="text-sm font-medium text-gray-800">Importar movimientos</span></span>
               <ChevronRight aria-hidden="true" className="shrink-0 text-gray-400" size={20} />
             </button>
 
