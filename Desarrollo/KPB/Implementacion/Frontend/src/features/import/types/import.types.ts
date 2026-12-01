@@ -26,23 +26,6 @@ export interface ImportPreview {
   sample_rows: string[][];
 }
 
-export type ImportField = 'fecha' | 'monto' | 'tipo' | 'concepto' | 'categoria' | 'monedero' | 'moneda';
-export type ImportMapping = Partial<Record<ImportField, string>>;
-
-export const IMPORT_FIELDS: ReadonlyArray<{
-  key: ImportField;
-  label: string;
-  required: boolean;
-}> = [
-  { key: 'fecha', label: 'Fecha', required: true },
-  { key: 'monto', label: 'Monto', required: true },
-  { key: 'tipo', label: 'Tipo', required: true },
-  { key: 'concepto', label: 'Concepto', required: true },
-  { key: 'categoria', label: 'Categoría', required: false },
-  { key: 'monedero', label: 'Monedero', required: false },
-  { key: 'moneda', label: 'Moneda', required: false },
-];
-
 export const IMPORT_POLLING_INTERVAL_MS = 1_500;
 
 export function isImportBatchTerminal(status: ImportBatchStatus): boolean {

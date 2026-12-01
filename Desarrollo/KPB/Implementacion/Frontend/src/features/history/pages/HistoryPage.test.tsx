@@ -86,6 +86,7 @@ describe('HistoryPage', () => {
   it('muestra los movimientos agrupados y los totales del mes', async () => {
     renderPage();
 
+    expect(screen.getByRole('link', { name: 'Importar movimientos' })).toHaveAttribute('href', '/importar');
     expect(await screen.findByText('Cena')).toBeInTheDocument();
     expect(screen.getByText('S/ 2,500.00')).toBeInTheDocument();
     expect(screen.getByText(/- S\/ 120\.00/u)).toBeInTheDocument();

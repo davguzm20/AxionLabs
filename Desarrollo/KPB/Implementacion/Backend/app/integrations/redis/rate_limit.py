@@ -35,7 +35,12 @@ class RateLimiter:
             logger.warning("Rate limit no disponible: %s", type(error).__name__)
             return
         if count > limit:
-            raise AppError(429, "RATE_LIMITED", "Demasiadas solicitudes. Intenta en un momento.")
+            message = (
+                "Has realizado demasiadas importaciones en poco tiempo. Inténtalo más tarde."
+                if scope == "import"
+                else "Demasiadas solicitudes. Intenta en un momento."
+            )
+            raise AppError(429, "RATE_LIMITED", message)
 
 
 def get_rate_limiter() -> RateLimiter:

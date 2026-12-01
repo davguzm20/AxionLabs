@@ -576,11 +576,7 @@ def create_receipt_preview(
     # 5. Generar preview_id temporal
     preview_id = uuid.uuid4()
     formatted_amount = f"{extracted.amount:.2f}" if extracted.amount is not None else None
-    tx_date_str = (
-        extracted.transaction_date.isoformat()
-        if extracted.transaction_date
-        else datetime.now(LIMA_TZ).date().isoformat()
-    )
+    tx_date_str = datetime.now(LIMA_TZ).date().isoformat()
 
     # 6. Estructura que se guarda en el almacén temporal (10 minutos)
     preview_payload = {
@@ -642,7 +638,7 @@ def confirm_receipt(
     """CU04 - Paso 2: Confirma y persiste una transacción a partir de un comprobante previo.
 
     1. Valida que el preview_id exista y pertenezca al usuario (no vencido, 10 min).
-    2. Valida monto, monedero, moneda y fecha.
+    2. Valida monto, monedero, moneda y formato de fecha; registra la fecha actual de Lima.
     3. Persiste en PostgreSQL con source_type = SourceType.OCR y source_input = ocr_text.
     4. Actualiza saldo del monedero atómicamente.
     5. Evalúa alertas de presupuesto.
@@ -691,12 +687,13 @@ def confirm_receipt(
             f"El monedero es en {curr_name}. Elige un monedero en {other_name} o registra el monto en {curr_name}.",
         )
 
-    # 5. Validar fecha
     try:
-        tx_date = date.fromisoformat(data.transaction_date)
+        date.fromisoformat(data.transaction_date)
     except ValueError:
         raise AppError(422, "INVALID_DATE", "Formato de fecha no válido. Usa YYYY-MM-DD.")
-    _validate_transaction_date(tx_date)
+
+    # La fecha del OCR y la enviada por el cliente no determinan cuándo se registra.
+    tx_date = datetime.now(LIMA_TZ).date()
 
     # 7. Determinar tipo y saldo
     is_income = data.type.upper() == "INCOME"

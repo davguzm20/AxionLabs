@@ -345,6 +345,9 @@ export function HistoryPage() {
       <div className="mx-auto w-full max-w-5xl">
         <header className="sticky top-0 z-10 -mx-4 mb-4 flex min-h-[4.5rem] items-center border-b border-ink-200 bg-white px-4 sm:-mx-6 sm:px-6">
           <h1 className="flex-1 font-semibold text-ink-900">Historial</h1>
+          <Link to="/importar" className="inline-flex min-h-11 items-center rounded-md bg-brand-600 px-3 text-sm font-medium text-white hover:bg-brand-700">
+            Importar movimientos
+          </Link>
         </header>
 
         <div className="mb-3 flex min-h-8 items-center justify-between gap-2">

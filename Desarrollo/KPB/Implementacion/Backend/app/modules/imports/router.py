@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -52,18 +52,12 @@ def create_import(
     current: Current,
     limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
     file: Annotated[
-    UploadFile,
-    File(description="Plantilla .xlsx o .csv (máx. 5 MB y 1000 filas).")
+        UploadFile,
+        File(description="Plantilla .xlsx o .csv (máx. 5 MB y 1000 filas)."),
     ],
-    mapping: Annotated[
-        str | None,
-        Form(description='JSON campo -> columna, p. ej. {"fecha": "Fecha", "monto": "Importe"}.'),
-    ] = None,
 ) -> ImportBatchOut:
     data = file.file.read(parser.MAX_FILE_BYTES + 1)
-    batch, parsed = service.start_import(
-        db, current.user, file.filename, data, limiter, service.parse_mapping(mapping)
-    )
+    batch, parsed = service.start_import(db, current.user, file.filename, data, limiter)
     background.add_task(
         service.run_import, batch.batch_id, current.user.user_id, parsed.rows, parsed.errors
     )

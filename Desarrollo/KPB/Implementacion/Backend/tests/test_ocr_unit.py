@@ -7,7 +7,7 @@ previa temporal y la persistencia de la transacción con ``source_type = OCR``.
 
 import sys
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -19,6 +19,7 @@ from app.core.errors import AppError
 from app.database import get_db
 from app.entities import SourceType, Transaction, TransactionType
 from app.integrations.ai import vision
+from app.integrations.redis.notifications import get_notification_bus
 from app.integrations.redis.previews import ReceiptPreviewStore, get_preview_store
 from app.main import app
 from app.modules.auth.deps import CurrentSession, get_current_session
@@ -42,6 +43,14 @@ URL = "/api/v1/transactions/receipt"
 
 # Cabecera JPEG mínima: basta para que la validación por magic bytes la acepte.
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+
+
+class FrozenDateTime(datetime):
+    instant: datetime = datetime(2026, 12, 1, 4, 30, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> datetime:
+        return cls.instant.astimezone(tz) if tz is not None else cls.instant.replace(tzinfo=None)
 
 
 @pytest.fixture
@@ -147,6 +156,11 @@ def test_vision_rejects_an_unreadable_receipt(monkeypatch) -> None:
 
 
 def test_receipt_preview_uses_openai_vision_result(api, monkeypatch) -> None:
+    monkeypatch.setattr(
+        FrozenDateTime, "instant", datetime(2026, 12, 1, 4, 30, tzinfo=UTC)
+    )
+    monkeypatch.setattr(service, "datetime", FrozenDateTime)
+
     class FakeOpenAI:
         def __init__(self, **_: object) -> None:
             self.chat = SimpleNamespace(
@@ -158,7 +172,7 @@ def test_receipt_preview_uses_openai_vision_result(api, monkeypatch) -> None:
                                     content=(
                                         '{"amount":" S/ 5.00 ","currency":"PEN",'
                                         '"merchant":"Yape","ruc":null,'
-                                        '"transaction_date":"2026-11-26",'
+                                        '"transaction_date":"2026-11-22",'
                                         '"concept":"Pago por Yape",'
                                         '"ocr_text":"PAGO YAPE TOTAL S/ 5.00",'
                                         '"confidence":"not-a-number"}'
@@ -192,6 +206,7 @@ def test_receipt_preview_uses_openai_vision_result(api, monkeypatch) -> None:
     assert Decimal(body["extracted"]["amount"]) == Decimal("5.00")
     assert body["extracted"]["merchant"] == "Yape"
     assert body["extracted"]["merchant"] != "Supermercado Metro"
+    assert body["extracted"]["transaction_date"] == "2026-11-30"
     assert body["confidence"] == 0.85
     assert body["requires_confirmation"] is True
     assert uuid.UUID(body["preview_id"])
@@ -272,6 +287,51 @@ def test_receipt_confirm_persists_ocr_transaction(db, scenario, previews) -> Non
     assert saved.source_input == "TOTAL S/ 45.90"
     assert wallet.current_balance == Decimal("1000.00") - Decimal("45.90")
     assert previews.get(preview_id, user.user_id) is None
+
+
+def test_receipt_confirmation_uses_lima_date_in_history(
+    api, db, scenario, previews, monkeypatch
+) -> None:
+    user, wallet, category = scenario
+    preview_id = uuid.uuid4()
+    previews.save(
+        preview_id,
+        user.user_id,
+        {
+            "ocr_text": "Fecha 22/11/2026; TOTAL S/ 45.90",
+            "transaction_date": "2026-11-22",
+        },
+    )
+    monkeypatch.setattr(
+        FrozenDateTime, "instant", datetime(2026, 12, 1, 5, 30, tzinfo=UTC)
+    )
+    monkeypatch.setattr(service, "datetime", FrozenDateTime)
+    app.dependency_overrides[get_notification_bus] = lambda: None
+
+    request = ReceiptConfirmRequest(
+        preview_id=preview_id,
+        amount="45.90",
+        currency="PEN",
+        concept="Supermercado",
+        transaction_date="2026-11-30",
+        category_id=category.category_id,
+        wallet_id=wallet.wallet_id,
+    )
+    response = api.post(
+        f"{URL}/confirm",
+        json=request.model_dump(mode="json"),
+    )
+
+    assert response.status_code == 201
+    db.expire_all()
+    saved = db.execute(select(Transaction)).scalars().one()
+    assert response.json()["transaction"]["transaction_date"] == "2026-12-01"
+    assert saved.transacted_at.date().isoformat() == "2026-12-01"
+
+    history = api.get("/api/v1/transactions")
+
+    assert history.status_code == 200
+    assert history.json()["data"][0]["transaction_date"] == "2026-12-01"
 
 
 def test_receipt_confirmation_income_discards_category(db, scenario, previews) -> None:

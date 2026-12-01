@@ -245,4 +245,25 @@ describe('CU04 — registro de transacción por foto de comprobante', () => {
       authorization: 'Bearer token-cu04',
     });
   });
+
+  it('CU04-10: muestra y confirma la fecha de Lima del preview, no la fecha incidental del OCR', async () => {
+    const preview = makeReceiptPreview();
+    preview.extracted.transaction_date = '2026-11-30';
+    preview.ocr_text = `${OCR_TEXT}\nFecha 22/11/2026`;
+    installReceiptHandlers(preview);
+    renderChat();
+    selectImage(makeImage());
+
+    expect(await screen.findByRole('heading', { name: 'Revisa los datos del comprobante' })).toBeInTheDocument();
+    expect(screen.getByText(/30 nov\.? 2026/i)).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Aceptar' }));
+
+    expect(await screen.findByRole('heading', { name: 'Transacción registrada' })).toBeInTheDocument();
+    expect(confirmed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      body: expect.objectContaining({
+        transaction_date: '2026-11-30',
+        ocr_text: `${OCR_TEXT}\nFecha 22/11/2026`,
+      }),
+    }));
+  });
 });

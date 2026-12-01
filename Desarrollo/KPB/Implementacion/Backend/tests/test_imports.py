@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import uuid
+import zipfile
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from openpyxl import Workbook
@@ -75,12 +76,29 @@ def test_parser_rechaza_encabezados_incorrectos():
     with pytest.raises(AppError) as error:
         parser.parse_file("a.csv", csv_bytes(f"{TODAY},10,GASTO,pan,,,", header="a,b,c"))
     assert error.value.code == "INVALID_FILE_FORMAT"
+    assert error.value.message == (
+        "El archivo no respeta la plantilla de KhipuBot. "
+        "Descarga la plantilla e inténtalo de nuevo."
+    )
 
 
 def test_parser_rechaza_xlsx_falso():
     with pytest.raises(AppError) as error:
         parser.parse_file("a.xlsx", b"no es un zip")
     assert error.value.status_code == 415
+    assert error.value.message == "Formato de archivo no admitido. Usa un archivo .xlsx o .csv."
+
+
+def test_parser_rechaza_zip_valido_que_no_es_xlsx():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("readme.txt", "No es un libro de Excel")
+
+    with pytest.raises(AppError) as error:
+        parser.parse_file("a.xlsx", buffer.getvalue())
+
+    assert error.value.status_code == 415
+    assert error.value.message == "Formato de archivo no admitido. Usa un archivo .xlsx o .csv."
 
 
 def test_parser_acepta_punto_y_coma_y_tildes_en_encabezado():
@@ -94,6 +112,18 @@ def test_parser_acepta_punto_y_coma_y_tildes_en_encabezado():
         "Efectivo",
         "PEN",
     )
+
+
+def test_parser_acepta_csv_utf8_con_bom():
+    data = b"\xef\xbb\xbf" + (
+        f"Fecha;Monto;Tipo;Concepto;Categoría;Monedero;Moneda\n"
+        f"{TODAY};12,50;gasto;Pan;;;"
+    ).encode()
+
+    parsed = parser.parse_file("a.csv", data)
+
+    assert parsed.errors == []
+    assert parsed.rows[0].amount == Decimal("12.50")
 
 
 def test_parser_limite_de_filas():
@@ -111,6 +141,14 @@ def test_parser_errores_por_fila():
     assert [e.code for e in parsed.errors] == ["INVALID_DATE", "INVALID_AMOUNT"]
 
 
+def test_parser_rechaza_fecha_de_manana():
+    tomorrow = (datetime.now(ZoneInfo("America/Lima")).date() + timedelta(days=1)).strftime("%d/%m/%Y")
+
+    parsed = parser.parse_file("a.csv", csv_bytes(f"{tomorrow},10,GASTO,x,,,"))
+
+    assert [error.code for error in parsed.errors] == ["INVALID_DATE"]
+
+
 def test_parser_lee_xlsx():
     workbook = Workbook()
     sheet = workbook.active
@@ -122,6 +160,14 @@ def test_parser_lee_xlsx():
     parsed = parser.parse_file("plantilla.xlsx", buffer.getvalue())
     assert parsed.rows[0].amount == Decimal("25.50")
     assert parsed.rows[0].wallet == "Banco"
+
+
+def test_parser_rechaza_mas_de_dos_decimales_en_xlsx():
+    data = xlsx_bytes([[TODAY, 1.234, "GASTO", "Pan", "", "", "PEN"]])
+
+    parsed = parser.parse_file("movimientos.xlsx", data)
+
+    assert [error.code for error in parsed.errors] == ["INVALID_AMOUNT"]
 
 
 # ---------------------------------------------------------------------------
@@ -164,22 +210,36 @@ def transactions(db, user):  # noqa: F811
     return list(db.scalars(select(Transaction).where(Transaction.user_id == user.user_id)))
 
 
-def test_filas_identicas_se_crean_y_reimportar_no_duplica(api, db, user):  # noqa: F811
+def test_filas_identicas_en_archivo_se_marcan_duplicadas_y_reimportar_no_duplica(
+    api, db, user
+):  # noqa: F811
     data = csv_bytes(f"{TODAY},10,GASTO,Pan,,,", f"{TODAY},10,GASTO,Pan,,,")
 
     first = upload(api, data)
     assert first.status_code == 202
     assert first.headers["Location"].endswith(first.json()["id"])
     batch = batch_of(db, first)
-    assert (batch.status, batch.created_count) == (ImportStatus.COMPLETED, 2)
+    assert (
+        batch.status,
+        batch.created_count,
+        batch.duplicated_count,
+        batch.failed_count,
+    ) == (ImportStatus.COMPLETED, 1, 1, 0)
+    assert batch.errors == [
+        {
+            "row": 3,
+            "code": "DUPLICATE_ROW",
+            "message": "Fila duplicada; no se creó un movimiento.",
+        }
+    ]
 
     second = upload(api, data)
     batch = batch_of(db, second)
     assert (batch.created_count, batch.duplicated_count) == (0, 2)
-    assert len(transactions(db, user)) == 2
+    assert len(transactions(db, user)) == 1
     assert all(t.source_type == SourceType.IMPORTACION for t in transactions(db, user))
     wallet = db.scalars(select(Wallet).where(Wallet.name == "Efectivo")).one()
-    assert wallet.current_balance == Decimal("-20.00")
+    assert wallet.current_balance == Decimal("-10.00")
 
 
 def test_reimportar_tres_movimientos_es_idempotente(api, db, user):
@@ -355,37 +415,42 @@ def test_source_type_import_en_api():
 OTHER_HEADER = "Día,Importe,Movimiento,Detalle"
 
 
-def test_parser_solo_exige_columnas_obligatorias():
-    parsed = parser.parse_file(
-        "a.csv", csv_bytes(f"{TODAY},5,GASTO,Pan", header="fecha,monto,tipo,concepto")
-    )
-    row = parsed.rows[0]
-    assert (row.category, row.wallet, row.currency) == (None, "Efectivo", "PEN")
-
-
-def test_parser_mapping_invalido():
-    data = csv_bytes(f"{TODAY},5,GASTO,Pan", header=OTHER_HEADER)
-    for mapping in (
-        {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento"},  # falta concepto
-        {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento", "concepto": "No existe"},
-        {"fecha": "Día", "monto": "Día", "tipo": "Movimiento", "concepto": "Detalle"},
-        {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento", "concepto": "Detalle", "x": "Día"},
+def test_parser_rechaza_encabezados_incompletos_o_reordenados():
+    for header in (
+        "fecha,monto,tipo,concepto",
+        "fecha,monto,tipo,concepto,categoria,moneda,monedero",
     ):
         with pytest.raises(AppError) as error:
-            parser.parse_file("a.csv", data, mapping)
-        assert error.value.code == "INVALID_MAPPING"
+            parser.parse_file("a.csv", csv_bytes(f"{TODAY},5,GASTO,Pan", header=header))
+        assert error.value.code == "INVALID_FILE_FORMAT"
+        assert error.value.message == (
+            "El archivo no respeta la plantilla de KhipuBot. "
+            "Descarga la plantilla e inténtalo de nuevo."
+        )
+
+
+def test_parser_rechaza_alias_y_encabezados_repetidos():
+    for header in (
+        OTHER_HEADER,
+        "fecha,monto,monto,concepto,categoria,monedero,moneda",
+        "fecha,monto,tipo,concepto,categoria,monedero",
+        "fecha,monto,tipo,concepto,categoria,moneda,monedero",
+    ):
+        with pytest.raises(AppError) as error:
+            parser.parse_file("a.csv", csv_bytes(f"{TODAY},5,GASTO,Pan", header=header))
+        assert error.value.code == "INVALID_FILE_FORMAT"
 
 
 def test_preview_devuelve_columnas_y_muestra_sin_guardar(api, db, user):  # noqa: F811
-    data = csv_bytes(*[f"{TODAY},{i},GASTO,Pan" for i in range(1, 8)], header=OTHER_HEADER)
+    data = csv_bytes(*[f"{TODAY},{i},GASTO,Pan,,," for i in range(1, 8)])
     response = api.post(
         "/api/v1/transactions/import/preview", files={"file": ("x.csv", data, "text/csv")}
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["headers"] == OTHER_HEADER.split(",")
+    assert body["headers"] == HEADER.split(",")
     assert len(body["sample_rows"]) == parser.PREVIEW_ROWS
-    assert body["sample_rows"][0] == [TODAY, "1", "GASTO", "Pan"]
+    assert body["sample_rows"][0] == [TODAY, "1", "GASTO", "Pan", "", "", ""]
     assert db.scalars(select(ImportBatch)).first() is None
     assert transactions(db, user) == []
 
@@ -403,6 +468,7 @@ def test_preview_rechaza_formato(api):
         ("movimientos.txt", b"texto", 415, "UNSUPPORTED_MEDIA_TYPE"),
         ("movimientos.gif", b"GIF89a", 415, "UNSUPPORTED_MEDIA_TYPE"),
         ("movimientos.xlsx", b"archivo xlsx danado", 415, "UNSUPPORTED_MEDIA_TYPE"),
+        ("movimientos.xlsx", b"PK\x03\x04no-es-un-zip-valido", 415, "UNSUPPORTED_MEDIA_TYPE"),
         ("movimientos.csv", b"", 422, "INVALID_FILE_FORMAT"),
     ],
 )
@@ -410,12 +476,20 @@ def test_rechaza_tipo_y_formato_de_archivo(api, filename, data, status, code):
     response = upload(api, data, filename)
     assert response.status_code == status
     assert response.json()["error"]["code"] == code
+    if status == 415:
+        assert response.json()["error"]["message"] == (
+            "Formato de archivo no admitido. Usa un archivo .xlsx o .csv."
+        )
 
 
 def test_rechaza_archivo_mayor_a_cinco_mib(api):
     response = upload(api, b"x" * (parser.MAX_FILE_BYTES + 1))
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "FILE_TOO_LARGE"
+    assert response.json()["error"]["message"] == (
+        "El archivo supera el límite permitido (5 MB o 1000 filas). "
+        "Divídelo en archivos más pequeños e inténtalo de nuevo."
+    )
 
 
 def test_rechaza_mas_de_mil_filas_en_endpoint(api):
@@ -425,6 +499,10 @@ def test_rechaza_mas_de_mil_filas_en_endpoint(api):
     response = upload(api, data)
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "TOO_MANY_ROWS"
+    assert response.json()["error"]["message"] == (
+        "El archivo supera el límite permitido (5 MB o 1000 filas). "
+        "Divídelo en archivos más pequeños e inténtalo de nuevo."
+    )
 
 
 def test_limite_de_importacion_responde_429(api):
@@ -446,6 +524,9 @@ def test_limite_de_importacion_responde_429(api):
     response = upload(api, data)
     assert response.status_code == 429
     assert response.json()["error"]["code"] == "RATE_LIMITED"
+    assert response.json()["error"]["message"] == (
+        "Has realizado demasiadas importaciones en poco tiempo. Inténtalo más tarde."
+    )
 
 
 def test_errores_por_fila_y_contadores_de_lote(api, db, user):
@@ -469,14 +550,38 @@ def test_errores_por_fila_y_contadores_de_lote(api, db, user):
     assert [(error["row"], error["code"]) for error in batch.errors] == [(3, "INVALID_AMOUNT")]
 
 
-def test_importa_con_mapping_y_valores_por_defecto(api, db, user):  # noqa: F811
-    mapping = {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento", "concepto": "Detalle",
-               "categoria": ""}
-    response = api.post(
-        "/api/v1/transactions/import",
-        files={"file": ("x.csv", csv_bytes(f"{TODAY},7,GASTO,Taxi", header=OTHER_HEADER), "text/csv")},
-        data={"mapping": json.dumps(mapping)},
+def test_todas_las_filas_invalidas_fallan_sin_registrar_transacciones_ni_cambiar_saldo(
+    api, db, user
+):  # noqa: F811
+    wallet = make_wallet(db, user)
+    db.commit()
+    initial_balance = wallet.current_balance
+
+    response = upload(
+        api,
+        csv_bytes(
+            f"{TODAY},-5,GASTO,Negativo,,,",
+            f"{TODAY},10,TRANSFERENCIA,Tipo inválido,,,",
+        ),
     )
+
+    assert response.status_code == 202
+    batch = batch_of(db, response)
+    assert batch.status == ImportStatus.FAILED
+    assert (batch.total_rows, batch.processed_rows, batch.created_count, batch.failed_count) == (
+        2,
+        2,
+        0,
+        2,
+    )
+    assert [error["code"] for error in batch.errors] == ["INVALID_AMOUNT", "INVALID_TYPE"]
+    assert transactions(db, user) == []
+    db.refresh(wallet)
+    assert wallet.current_balance == initial_balance
+
+
+def test_importa_con_plantilla_y_valores_por_defecto(api, db, user):  # noqa: F811
+    response = upload(api, csv_bytes(f"{TODAY},7,GASTO,Taxi,,,"))
     assert response.status_code == 202
     batch = batch_of(db, response)
     assert (batch.status, batch.created_count, batch.fallback_count) == (
@@ -487,89 +592,58 @@ def test_importa_con_mapping_y_valores_por_defecto(api, db, user):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    ("header", "row"),
+    ("row", "category_name", "fallback_count"),
     [
-        (HEADER, f"{TODAY},200,INGRESO,Premio,Alimentacion,,"),
-        ("fecha,monto,tipo,concepto,monedero,moneda", f"{TODAY},200,INGRESO,Premio,,"),
+        (f"{TODAY},200,INGRESO,Premio,Alimentacion,,", "Alimentación", 0),
+        (f"{TODAY},200,INGRESO,Premio,,,,", "Otros", 1),
     ],
 )
-def test_ingresos_importados_ignoran_categoria_y_no_crean_fallback(
-    api, db, user, header, row
+def test_ingresos_importados_respetan_categoria_y_aplican_fallback(
+    api, db, user, row, category_name, fallback_count
 ):  # noqa: F811
-    response = upload(
-        api,
-        csv_bytes(row, header=header),
-    )
+    response = upload(api, csv_bytes(row))
 
     assert response.status_code == 202
     batch = batch_of(db, response)
     tx = transactions(db, user)[0]
-    assert batch.fallback_count == 0
+    assert batch.fallback_count == fallback_count
     assert tx.type == TransactionType.INGRESO
-    assert tx.category_id is None
+    assert tx.category.name == category_name
 
 
-def test_mapping_se_aplica_en_xlsx_con_columnas_reordenadas(api, db, user):
+def test_xlsx_con_columnas_reordenadas_es_rechazado(api, db):
     header = "Detalle,Movimiento,Importe,Día,Moneda,Monedero,Categoría"
-    mapping = {
-        "fecha": "Día",
-        "monto": "Importe",
-        "tipo": "Movimiento",
-        "concepto": "Detalle",
-        "categoria": "Categoría",
-        "monedero": "Monedero",
-        "moneda": "Moneda",
-    }
     data = xlsx_bytes(
         [["Taxi", "GASTO", 7, TODAY, "PEN", "Efectivo", "Transporte"]],
         header=header,
     )
-    response = api.post(
-        "/api/v1/transactions/import",
-        files={"file": ("x.xlsx", data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
-        data={"mapping": json.dumps(mapping)},
-    )
+    response = upload(api, data, "x.xlsx")
 
-    assert response.status_code == 202
-    tx = transactions(db, user)[0]
-    assert (tx.concept, tx.amount, tx.type, tx.category.name) == (
-        "Taxi",
-        Decimal("7.00"),
-        TransactionType.GASTO,
-        "Transporte",
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "INVALID_FILE_FORMAT"
+    assert response.json()["error"]["message"] == (
+        "El archivo no respeta la plantilla de KhipuBot. "
+        "Descarga la plantilla e inténtalo de nuevo."
     )
+    assert db.scalars(select(ImportBatch)).first() is None
 
 
 @pytest.mark.parametrize(
-    "mapping",
+    "header",
     [
-        {"fecha": "Día", "monto": "Importe", "tipo": "Movimiento"},
-        {
-            "fecha": "Día",
-            "monto": "Día",
-            "tipo": "Movimiento",
-            "concepto": "Detalle",
-        },
+        "fecha,monto,tipo,categoria,monedero,moneda",
+        "fecha,monto,monto,concepto,categoria,monedero,moneda",
     ],
 )
-def test_api_rechaza_mapping_incompleto_o_repetido(api, mapping):
-    response = api.post(
-        "/api/v1/transactions/import",
-        files={
-            "file": (
-                "x.csv",
-                csv_bytes(
-                    f"{TODAY},5,GASTO,Pan",
-                    header=OTHER_HEADER,
-                ),
-                "text/csv",
-            )
-        },
-        data={"mapping": json.dumps(mapping)},
-    )
+def test_api_rechaza_encabezados_incompletos_o_repetidos(api, header):
+    response = upload(api, csv_bytes(f"{TODAY},5,GASTO,Pan", header=header))
 
     assert response.status_code == 422
-    assert response.json()["error"]["code"] == "INVALID_MAPPING"
+    assert response.json()["error"]["code"] == "INVALID_FILE_FORMAT"
+    assert response.json()["error"]["message"] == (
+        "El archivo no respeta la plantilla de KhipuBot. "
+        "Descarga la plantilla e inténtalo de nuevo."
+    )
 
 
 def test_recupera_importacion_interrumpida_sin_duplicar_lo_confirmado(
@@ -698,7 +772,7 @@ def test_presupuesto_y_alertas_solo_consideran_gastos_importados(
     expense = next(tx for tx in imported if tx.type == TransactionType.GASTO)
     income = next(tx for tx in imported if tx.type == TransactionType.INGRESO)
     assert expense.category_id == category.category_id
-    assert income.category_id is None
+    assert income.category_id == category.category_id
     assert db.query(Alert).count() == 1
     from app.entities import Notification
 
@@ -709,13 +783,25 @@ def test_presupuesto_y_alertas_solo_consideran_gastos_importados(
     assert db.get(Wallet, wallet.wallet_id).current_balance == Decimal("1420.00")
 
 
-def test_mapping_no_json_responde_422(api):
+def test_preview_rechaza_encabezados_alterados(api):
     response = api.post(
-        "/api/v1/transactions/import",
-        files={"file": ("x.csv", csv_bytes(f"{TODAY},7,GASTO,Taxi,,,"), "text/csv")},
-        data={"mapping": "no-json"},
+        "/api/v1/transactions/import/preview",
+        files={
+            "file": (
+                "x.csv",
+                csv_bytes(f"{TODAY},7,GASTO,Taxi", header=OTHER_HEADER),
+                "text/csv",
+            )
+        },
     )
-    assert (response.status_code, response.json()["error"]["code"]) == (422, "INVALID_MAPPING")
+    assert (response.status_code, response.json()["error"]["code"]) == (
+        422,
+        "INVALID_FILE_FORMAT",
+    )
+    assert response.json()["error"]["message"] == (
+        "El archivo no respeta la plantilla de KhipuBot. "
+        "Descarga la plantilla e inténtalo de nuevo."
+    )
 
 
 def test_listado_y_detalle_en_ruta_de_transacciones(api, db, user):  # noqa: F811

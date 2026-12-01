@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { ImportWizard } from './ImportWizard';
@@ -63,29 +63,35 @@ const processingBatch: ImportBatch = {
   finished_at: null,
 };
 
-function installPreviewHandler(headers = ['Fecha', 'Importe', 'Tipo', 'Concepto', 'Categoría']) {
+const TEMPLATE_HEADERS = ['Fecha', 'Monto', 'Tipo', 'Concepto', 'Categoría', 'Monedero', 'Moneda'];
+const TEMPLATE_ROW = ['2026-11-01', '15.00', 'Gasto', 'Almuerzo', 'Alimentación', 'Efectivo', 'PEN'];
+
+function installPreviewHandler(headers = TEMPLATE_HEADERS) {
   server.use(http.post('*/api/v1/transactions/import/preview', () => HttpResponse.json({
     headers,
-    sample_rows: [['2026-11-01', '15.00', 'Gasto', 'Almuerzo', 'Alimentación']],
+    sample_rows: [TEMPLATE_ROW],
   })));
 }
 
 async function uploadFile(name = 'movimientos.csv') {
   const user = userEvent.setup();
-  const file = new File(['fecha,importe'], name, { type: 'text/csv' });
+  const file = new File(['Fecha,Monto,Tipo,Concepto,Categoría,Monedero,Moneda'], name, { type: 'text/csv' });
   await user.upload(screen.getByLabelText('Archivo Excel o CSV'), file);
   return user;
 }
 
-async function advanceToMapping(headers?: string[]) {
-  if (headers) installPreviewHandler(headers);
-  const user = await uploadFile();
+async function advanceToPreview(
+  headers = TEMPLATE_HEADERS,
+  filename = 'movimientos.csv',
+) {
+  installPreviewHandler(headers);
+  const user = await uploadFile(filename);
   await user.click(screen.getByRole('button', { name: 'Analizar archivo' }));
-  await screen.findByRole('heading', { name: 'Previsualiza y asigna las columnas' });
+  await screen.findByRole('heading', { name: 'Previsualiza tus movimientos' });
   return user;
 }
 
-async function submitValidMapping(user: ReturnType<typeof userEvent.setup>) {
+async function submitImport(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'Importar movimientos' }));
 }
 
@@ -101,6 +107,13 @@ beforeEach(() => {
 });
 
 describe('ImportWizard', () => {
+  it('ofrece la descarga de la plantilla oficial', async () => {
+    renderWithTestRouter(<ImportWizard />, { path: '/importar' });
+
+    expect(await screen.findByRole('link', { name: 'Descargar plantilla de importación' }))
+      .toHaveAttribute('href', '/KhipuBot_Plantilla_Importacion.xlsx');
+  });
+
   it('rechaza archivos con extensión no admitida', async () => {
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
@@ -113,11 +126,9 @@ describe('ImportWizard', () => {
   it('acepta un archivo XLSX para previsualizarlo', async () => {
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await uploadFile('movimientos.xlsx');
+    await advanceToPreview(TEMPLATE_HEADERS, 'movimientos.xlsx');
 
-    await user.click(screen.getByRole('button', { name: 'Analizar archivo' }));
-
-    expect(await screen.findByRole('heading', { name: 'Previsualiza y asigna las columnas' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Previsualiza tus movimientos' })).toBeInTheDocument();
   });
 
   it('rechaza archivos mayores de 5 MB', async () => {
@@ -129,21 +140,26 @@ describe('ImportWizard', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('no puede superar los 5 MB');
   });
 
-  it('sugiere el mapeo de Importe a Monto', async () => {
+  it('rechaza Importe en lugar del encabezado Monto de la plantilla', async () => {
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    await advanceToMapping();
+    installPreviewHandler(['Fecha', 'Importe', 'Tipo', 'Concepto', 'Categoría', 'Monedero', 'Moneda']);
+    const user = await uploadFile();
+    await user.click(screen.getByRole('button', { name: 'Analizar archivo' }));
 
-    expect(screen.getByLabelText('Monto *')).toHaveValue('Importe');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'El archivo no respeta la plantilla de KhipuBot. Descarga la plantilla e inténtalo de nuevo.',
+    );
+    expect(screen.queryByRole('button', { name: 'Importar movimientos' })).not.toBeInTheDocument();
   });
 
   it('muestra la vista previa con encabezados y filas del archivo', async () => {
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    await advanceToMapping();
+    await advanceToPreview();
 
     expect(screen.getByRole('columnheader', { name: 'Fecha' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Importe' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Monto' })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'Almuerzo' })).toBeInTheDocument();
   });
 
@@ -153,8 +169,8 @@ describe('ImportWizard', () => {
     server.use(http.post('*/api/v1/transactions/import/preview', async () => {
       await previewPending;
       return HttpResponse.json({
-        headers: ['Fecha', 'Importe', 'Tipo', 'Concepto'],
-        sample_rows: [['2026-11-01', '15.00', 'Gasto', 'Almuerzo']],
+        headers: TEMPLATE_HEADERS,
+        sample_rows: [TEMPLATE_ROW],
       });
     }));
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
@@ -169,19 +185,19 @@ describe('ImportWizard', () => {
     expect(await screen.findByRole('button', { name: 'Leyendo archivo…' })).toBeDisabled();
 
     releasePreview();
-    expect(await screen.findByRole('heading', { name: 'Previsualiza y asigna las columnas' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Previsualiza tus movimientos' })).toBeInTheDocument();
   });
 
-  it('muestra error si falta un campo obligatorio del mapeo', async () => {
+  it('muestra EX1 si falta el encabezado Concepto', async () => {
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping(['Fecha', 'Importe']);
-    expect(screen.getByText('2. Previsualización')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Importar movimientos' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('fecha, monto, tipo y concepto');
+    installPreviewHandler(['Fecha', 'Monto', 'Tipo', 'Categoría', 'Monedero', 'Moneda']);
+    const user = await uploadFile();
+    await user.click(screen.getByRole('button', { name: 'Analizar archivo' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('El archivo no respeta la plantilla de KhipuBot.');
   });
 
-  it('no envía el archivo si falta el campo Concepto', async () => {
+  it('no envía el archivo si falta el encabezado Concepto', async () => {
     let importRequests = 0;
     server.use(http.post('*/api/v1/transactions/import', () => {
       importRequests += 1;
@@ -189,15 +205,15 @@ describe('ImportWizard', () => {
     }));
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping(['Fecha', 'Importe', 'Tipo']);
+    installPreviewHandler(['Fecha', 'Monto', 'Tipo', 'Categoría', 'Monedero', 'Moneda']);
+    const user = await uploadFile();
+    await user.click(screen.getByRole('button', { name: 'Analizar archivo' }));
 
-    await user.click(screen.getByRole('button', { name: 'Importar movimientos' }));
-
-    expect(screen.getByRole('alert')).toHaveTextContent('fecha, monto, tipo y concepto');
+    expect(await screen.findByRole('alert')).toHaveTextContent('El archivo no respeta la plantilla de KhipuBot.');
     expect(importRequests).toBe(0);
   });
 
-  it('bloquea un mapeo con la misma columna asignada a varios campos', async () => {
+  it('rechaza encabezados repetidos en vez de mapear la misma columna más de una vez', async () => {
     let importRequests = 0;
     server.use(http.post('*/api/v1/transactions/import', () => {
       importRequests += 1;
@@ -205,13 +221,11 @@ describe('ImportWizard', () => {
     }));
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
-    const amountSelect = screen.getByLabelText('Monto *');
+    installPreviewHandler(['Fecha', 'Monto', 'Monto', 'Concepto', 'Categoría', 'Monedero', 'Moneda']);
+    const user = await uploadFile();
+    await user.click(screen.getByRole('button', { name: 'Analizar archivo' }));
 
-    fireEvent.change(amountSelect, { target: { value: 'Fecha' } });
-    await user.click(screen.getByRole('button', { name: 'Importar movimientos' }));
-
-    expect(screen.getByRole('alert')).toHaveTextContent('misma columna');
+    expect(await screen.findByRole('alert')).toHaveTextContent('El archivo no respeta la plantilla de KhipuBot.');
     expect(importRequests).toBe(0);
   });
 
@@ -233,11 +247,34 @@ describe('ImportWizard', () => {
     );
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
-    await submitValidMapping(user);
+    const user = await advanceToPreview();
+    await submitImport(user);
     expect(await screen.findByRole('heading', { name: 'Importación completada' })).toBeInTheDocument();
     expect(screen.getByText('Creados')).toBeInTheDocument();
     expect(screen.getByText('2', { selector: 'dd' })).toBeInTheDocument();
+  });
+
+  it('presenta las filas duplicadas separadas de los fallos', async () => {
+    const duplicateBatch: ImportBatch = {
+      ...completedBatch,
+      created: 1,
+      duplicated: 1,
+      errors: [{ row: 3, code: 'DUPLICATE_ROW', message: 'Fila duplicada; no se creó un movimiento.' }],
+    };
+    server.use(
+      http.post('*/api/v1/transactions/import', () => HttpResponse.json({ ...duplicateBatch, status: 'PENDING' }, { status: 202 })),
+      http.get('*/api/v1/transactions/import/:id', () => HttpResponse.json(duplicateBatch)),
+    );
+    renderWithTestRouter(<ImportWizard />, { path: '/importar' });
+    await screen.findByText('Selecciona tu archivo');
+    const user = await advanceToPreview();
+    await submitImport(user);
+
+    expect(await screen.findByRole('heading', { name: 'Importación completada' })).toBeInTheDocument();
+    expect(screen.getByText('Filas duplicadas')).toBeInTheDocument();
+    expect(screen.getByText(/Fila 3 · DUPLICATE_ROW/)).toBeInTheDocument();
+    expect(screen.getByText('Fallidos').parentElement).toHaveTextContent('0');
+    expect(screen.getByText('No hay errores por fila.')).toBeInTheDocument();
   });
 
   it('muestra errores y opción de volver a subir en una importación parcial', async () => {
@@ -247,8 +284,8 @@ describe('ImportWizard', () => {
     );
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
-    await submitValidMapping(user);
+    const user = await advanceToPreview();
+    await submitImport(user);
     expect(await screen.findByRole('heading', { name: 'Importación parcial' })).toBeInTheDocument();
     expect(screen.getByText(/Fila 3/)).toBeInTheDocument();
     expect(screen.queryByText(/Fila 0/)).not.toBeInTheDocument();
@@ -266,9 +303,8 @@ describe('ImportWizard', () => {
     );
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
-
-    await submitValidMapping(user);
+    const user = await advanceToPreview();
+    await submitImport(user);
 
     expect(await screen.findByRole('heading', { name: 'Importación fallida' })).toBeInTheDocument();
     expect(screen.getByText('El monto no es válido.')).toBeInTheDocument();
@@ -282,8 +318,8 @@ describe('ImportWizard', () => {
     }, { status: 422 })));
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
-    await submitValidMapping(user);
+    const user = await advanceToPreview();
+    await submitImport(user);
     expect(await screen.findByText('Importación rechazada.')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Volver' }));
@@ -294,13 +330,13 @@ describe('ImportWizard', () => {
 
   it('muestra el error RATE_LIMITED cuando el backend responde 429', async () => {
     server.use(http.post('*/api/v1/transactions/import', () => HttpResponse.json({
-      error: { code: 'RATE_LIMITED', message: 'Demasiadas solicitudes. Intenta en un momento.', details: [] },
+      error: { code: 'RATE_LIMITED', message: 'Has realizado demasiadas importaciones en poco tiempo. Inténtalo más tarde.', details: [] },
     }, { status: 429 })));
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
-    await submitValidMapping(user);
-    expect(await screen.findByText('Demasiadas solicitudes. Intenta en un momento.')).toBeInTheDocument();
+    const user = await advanceToPreview();
+    await submitImport(user);
+    expect(await screen.findByText('Has realizado demasiadas importaciones en poco tiempo. Inténtalo más tarde.')).toBeInTheDocument();
   });
 
   it('muestra el mensaje 409 si no hay un lote activo que recuperar', async () => {
@@ -309,9 +345,9 @@ describe('ImportWizard', () => {
     }, { status: 409 })));
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
+    const user = await advanceToPreview();
 
-    await submitValidMapping(user);
+    await submitImport(user);
 
     expect(await screen.findByText('Ya hay una importación en curso.')).toBeInTheDocument();
   });
@@ -329,8 +365,8 @@ describe('ImportWizard', () => {
     );
     renderWithTestRouter(<ImportWizard />, { path: '/importar' });
     await screen.findByText('Selecciona tu archivo');
-    const user = await advanceToMapping();
-    await submitValidMapping(user);
+    const user = await advanceToPreview();
+    await submitImport(user);
     expect(await screen.findByRole('heading', { name: 'Importación en progreso' })).toBeInTheDocument();
     expect(screen.getByRole('progressbar')).toBeInTheDocument();
     expect(screen.getByText('Ya hay una importación en curso.')).toBeInTheDocument();

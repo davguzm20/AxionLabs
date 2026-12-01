@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../../../lib/api';
 import { createTransactionImport, getTransactionImport, listTransactionImports } from '../services/importService';
-import type { ImportBatch, ImportMapping } from '../types/import.types';
+import type { ImportBatch } from '../types/import.types';
 import { findActiveImportBatch, IMPORT_POLLING_INTERVAL_MS, isImportBatchTerminal } from '../types/import.types';
 
 const importsListQueryKey = ['imports', 'list'] as const;
@@ -58,7 +58,7 @@ export function useImportBatch() {
   }, [batch, queryClient]);
 
   const createMutation = useMutation({
-    mutationFn: ({ file, mapping }: { file: File; mapping: ImportMapping }) => createTransactionImport(file, mapping),
+    mutationFn: ({ file }: { file: File }) => createTransactionImport(file),
     onSuccess: (createdBatch) => {
       queryClient.setQueryData(importBatchQueryKey(createdBatch.id), createdBatch);
       setBatchId(createdBatch.id);

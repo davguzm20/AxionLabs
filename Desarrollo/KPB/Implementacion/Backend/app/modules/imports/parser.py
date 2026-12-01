@@ -5,17 +5,19 @@ from __future__ import annotations
 import csv
 import io
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 from app.core.errors import AppError
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 1000
 HEADERS = ("fecha", "monto", "tipo", "concepto", "categoria", "monedero", "moneda")
-REQUIRED = ("fecha", "monto", "tipo", "concepto")  # el resto toma Otros, Efectivo y PEN
 PREVIEW_ROWS = 5
+LIMA_TZ = ZoneInfo("America/Lima")
 
 
 @dataclass(frozen=True)
@@ -58,9 +60,22 @@ def normalize(value: object) -> str:
 
 def detect_format(filename: str | None, data: bytes) -> str:
     name = (filename or "").lower()
-    unsupported = AppError(415, "UNSUPPORTED_MEDIA_TYPE", "Usa un archivo .xlsx o .csv.")
+    unsupported = AppError(
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Formato de archivo no admitido. Usa un archivo .xlsx o .csv.",
+    )
     if name.endswith(".xlsx"):
-        if not data.startswith(b"PK\x03\x04"):  # un .xlsx es un ZIP
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                parts = set(archive.namelist())
+        except zipfile.BadZipFile:
+            raise unsupported from None
+        if (
+            "[Content_Types].xml" not in parts
+            or "xl/workbook.xml" not in parts
+            or "xl/vbaProject.bin" in parts
+        ):
             raise unsupported
         return "xlsx"
     if name.endswith(".csv"):
@@ -114,8 +129,6 @@ def _parse_date(value: object) -> date:
 
 
 def _parse_amount(value: object) -> Decimal:
-    if isinstance(value, float):
-        return Decimal(str(round(value, 2)))
     text = str(value).replace("S/", "").strip()
     if "," in text and "." not in text:
         text = text.replace(",", ".")
@@ -126,17 +139,19 @@ def _parse_amount(value: object) -> Decimal:
 
 
 def _parse_row(number: int, cell: dict[str, object]) -> ParsedRow | RowError:
-    # Import tardío: reutiliza la regla BR-032 (hasta +1 día y 5 años atrás).
+    # Import tardío: conserva también el límite de antigüedad de BR-032.
     from app.modules.transactions.service import _validate_transaction_date
 
     try:
         tx_date = _parse_date(cell["fecha"])
+        if tx_date > datetime.now(LIMA_TZ).date():
+            raise ValueError("fecha futura")
         _validate_transaction_date(tx_date)
     except (ValueError, AppError):
         return RowError(
             number,
             "INVALID_DATE",
-            "Fecha inválida (usa DD/MM/AAAA; máx. 1 día futuro y 5 años atrás).",
+            "Fecha inválida (usa DD/MM/AAAA; no puede ser futura ni anterior a 5 años).",
         )
     try:
         amount = _parse_amount(cell["monto"])
@@ -183,45 +198,39 @@ def preview_file(filename: str | None, data: bytes) -> Preview:
     """Encabezados y primeras filas del archivo, sin validar ni guardar nada."""
     raw = _read(filename, data)
     headers = [_text(c) for c in raw[0]]
+    _resolve_columns(headers)
     rows = [[_text(c) for c in r] for _, r in _body(raw)[:PREVIEW_ROWS]]
     return Preview(headers=headers, sample_rows=rows)
 
 
-def _resolve_columns(header: list[str], mapping: dict[str, str] | None) -> dict[str, int]:
-    """Campo del sistema -> índice de columna. Sin mapping usa los nombres de la plantilla."""
+def _resolve_columns(header: list[str]) -> dict[str, int]:
+    """Campo del sistema -> índice de columna, respetando la plantilla oficial."""
     normalized = [normalize(c) for c in header]
-    if mapping is None:
-        index = {name: normalized.index(name) for name in HEADERS if name in normalized}
-        if not set(REQUIRED) <= index.keys():
-            raise AppError(
-                422, "INVALID_FILE_FORMAT", "Los encabezados no coinciden con la plantilla."
-            )
-        return index
-    invalid = AppError(422, "INVALID_MAPPING", "El mapeo de columnas no es válido.")
-    if set(mapping) - set(HEADERS) or not set(REQUIRED) <= set(mapping):
-        raise invalid
-    index: dict[str, int] = {}
-    for field, column in mapping.items():
-        key = normalize(column)
-        if not key or key not in normalized:
-            raise invalid
-        index[field] = normalized.index(key)
-    if len(set(index.values())) != len(index):  # dos campos en la misma columna
-        raise invalid
-    return index
+    expected = [normalize(name) for name in HEADERS]
+    if normalized != expected:
+        raise AppError(
+            422,
+            "INVALID_FILE_FORMAT",
+            "El archivo no respeta la plantilla de KhipuBot. "
+            "Descarga la plantilla e inténtalo de nuevo.",
+        )
+    return {name: index for index, name in enumerate(HEADERS)}
 
 
-def parse_file(
-    filename: str | None, data: bytes, mapping: dict[str, str] | None = None
-) -> ParsedFile:
+def parse_file(filename: str | None, data: bytes) -> ParsedFile:
     raw = _read(filename, data)
-    index = _resolve_columns([_text(c) for c in raw[0]], mapping)
+    index = _resolve_columns([_text(c) for c in raw[0]])
 
     body = _body(raw)
     if not body:
         raise AppError(422, "INVALID_FILE_FORMAT", "El archivo no contiene movimientos.")
     if len(body) > MAX_ROWS:
-        raise AppError(422, "TOO_MANY_ROWS", f"El archivo supera las {MAX_ROWS} filas.")
+        raise AppError(
+            422,
+            "TOO_MANY_ROWS",
+            "El archivo supera el límite permitido (5 MB o 1000 filas). "
+            "Divídelo en archivos más pequeños e inténtalo de nuevo.",
+        )
 
     rows: list[ParsedRow] = []
     errors: list[RowError] = []

@@ -1,42 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent } from 'react';
-import { IMPORT_FIELDS, type ImportField, type ImportMapping, type ImportPreview, type ImportBatch } from '../types/import.types';
+import type { ImportPreview, ImportBatch } from '../types/import.types';
 import { previewTransactionImport } from '../services/importService';
 import { useImportBatch } from '../hooks/useImportBatch';
 
-type WizardStep = 'file' | 'mapping' | 'progress' | 'result';
+type WizardStep = 'file' | 'preview' | 'progress' | 'result';
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
-const FIELD_ALIASES: Record<ImportField, string[]> = {
-  fecha: ['fecha', 'date'],
-  monto: ['monto', 'importe', 'amount'],
-  tipo: ['tipo', 'type'],
-  concepto: ['concepto', 'description', 'descripcion'],
-  categoria: ['categoria', 'category'],
-  monedero: ['monedero', 'wallet'],
-  moneda: ['moneda', 'currency'],
-};
+const TEMPLATE_HEADERS = ['fecha', 'monto', 'tipo', 'concepto', 'categoria', 'monedero', 'moneda'];
+const TEMPLATE_ERROR = 'El archivo no respeta la plantilla de KhipuBot. Descarga la plantilla e inténtalo de nuevo.';
 
 function normalizeHeader(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/gu, '').trim().toLocaleLowerCase();
 }
 
-function suggestMapping(headers: string[]): ImportMapping {
-  const mapping: ImportMapping = {};
-  for (const field of IMPORT_FIELDS) {
-    const aliases = FIELD_ALIASES[field.key].map(normalizeHeader);
-    const match = headers.find((header) => aliases.includes(normalizeHeader(header)));
-    if (match && !Object.values(mapping).includes(match)) mapping[field.key] = match;
-  }
-  return mapping;
-}
-
-function getMappingError(mapping: ImportMapping): string | null {
-  const hasMissingRequiredField = IMPORT_FIELDS.some((field) => field.required && !mapping[field.key]);
-  const selectedColumns = Object.values(mapping).filter((column): column is string => Boolean(column));
-  if (hasMissingRequiredField) return 'Asigna una columna a cada campo obligatorio: fecha, monto, tipo y concepto.';
-  if (new Set(selectedColumns).size !== selectedColumns.length) return 'No puedes asignar una misma columna a más de un campo.';
-  return null;
+function isTemplateHeader(headers: string[]): boolean {
+  return headers.length === TEMPLATE_HEADERS.length
+    && headers.every((header, index) => normalizeHeader(header) === TEMPLATE_HEADERS[index]);
 }
 
 function formatApiError(error: unknown, fallback: string): string {
@@ -53,10 +33,8 @@ export function ImportWizard() {
   const [step, setStep] = useState<WizardStep>('file');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
-  const [mapping, setMapping] = useState<ImportMapping>({});
   const [fileError, setFileError] = useState('');
   const [previewError, setPreviewError] = useState('');
-  const [mappingError, setMappingError] = useState('');
   const [previewPending, setPreviewPending] = useState(false);
 
   useEffect(() => {
@@ -66,7 +44,7 @@ export function ImportWizard() {
       : 'progress');
   }, [batch]);
 
-  const currentStepIndex = useMemo(() => ['file', 'mapping', 'progress', 'result'].indexOf(step), [step]);
+  const currentStepIndex = useMemo(() => ['file', 'preview', 'progress', 'result'].indexOf(step), [step]);
   const progressPercent = batch ? getProgressPercent(batch) : 0;
   const queryError = batchQuery.error ?? importsQuery.error;
 
@@ -76,7 +54,6 @@ export function ImportWizard() {
     setFileError('');
     setPreviewError('');
     setPreview(null);
-    setMapping({});
     if (!selectedFile) {
       setFile(null);
       return;
@@ -103,9 +80,12 @@ export function ImportWizard() {
     setPreviewError('');
     try {
       const result = await previewTransactionImport(file);
+      if (!isTemplateHeader(result.headers)) {
+        setPreviewError(TEMPLATE_ERROR);
+        return;
+      }
       setPreview(result);
-      setMapping(suggestMapping(result.headers));
-      setStep('mapping');
+      setStep('preview');
     } catch (error) {
       setPreviewError(formatApiError(error, 'No pudimos leer el archivo. Inténtalo nuevamente.'));
     } finally {
@@ -113,20 +93,9 @@ export function ImportWizard() {
     }
   }
 
-  function updateMapping(field: ImportField, column: string) {
-    setMapping((current) => ({ ...current, [field]: column || undefined }));
-    setMappingError('');
-  }
-
   function handleStartImport() {
     if (!file) return;
-    const error = getMappingError(mapping);
-    if (error) {
-      setMappingError(error);
-      return;
-    }
-    setMappingError('');
-    createMutation.mutate({ file, mapping });
+    createMutation.mutate({ file });
   }
 
   function startAnotherImport() {
@@ -134,10 +103,8 @@ export function ImportWizard() {
     createMutation.reset();
     setFile(null);
     setPreview(null);
-    setMapping({});
     setFileError('');
     setPreviewError('');
-    setMappingError('');
     setStep('file');
   }
 
@@ -196,26 +163,11 @@ export function ImportWizard() {
           </section>
         )}
 
-        {step === 'mapping' && preview && (
-          <section aria-labelledby="import-mapping-heading" className="space-y-5 rounded-xl border border-ink-300 bg-white p-5 shadow-sm">
+        {step === 'preview' && preview && (
+          <section aria-labelledby="import-preview-heading" className="space-y-5 rounded-xl border border-ink-300 bg-white p-5 shadow-sm">
             <div>
-              <h2 id="import-mapping-heading" className="text-lg font-semibold text-ink-900">Previsualiza y asigna las columnas</h2>
-              <p className="mt-1 text-sm text-ink-600">Los campos con * son obligatorios. Puedes dejar sin asignar los demás.</p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {IMPORT_FIELDS.map((field) => (
-                <label key={field.key} className="block text-sm font-medium text-ink-700">
-                  {field.label}{field.required ? ' *' : ''}
-                  <select value={mapping[field.key] ?? ''} onChange={(event) => updateMapping(field.key, event.target.value)}
-                    className="mt-1 min-h-11 w-full rounded-md border border-ink-300 bg-white px-3">
-                    <option value="">Sin asignar</option>
-                    {preview.headers.map((header, index) => {
-                      const selectedElsewhere = Object.entries(mapping).some(([key, value]) => key !== field.key && value === header);
-                      return <option key={`${header}-${index}`} value={header} disabled={selectedElsewhere}>{header}</option>;
-                    })}
-                  </select>
-                </label>
-              ))}
+              <h2 id="import-preview-heading" className="text-lg font-semibold text-ink-900">Previsualiza tus movimientos</h2>
+              <p className="mt-1 text-sm text-ink-600">Confirma que las columnas coincidan con la plantilla oficial.</p>
             </div>
             <div>
               <h3 className="mb-2 text-sm font-semibold text-ink-800">Muestra de datos</h3>
@@ -231,7 +183,6 @@ export function ImportWizard() {
               </div>
             </div>
             <p className="text-sm text-ink-600">Movimientos idénticos pueden descartarse como duplicados.</p>
-            {mappingError && <p role="alert" className="text-sm text-danger-700">{mappingError}</p>}
             {createMutation.error && <p role="alert" className="text-sm text-danger-700">{createMutation.error.message}</p>}
             <div className="flex flex-wrap gap-3">
               <button type="button" onClick={() => setStep('file')} className="min-h-11 rounded-md border border-ink-300 px-4 font-medium text-ink-700">Volver</button>
@@ -272,6 +223,8 @@ export function ImportWizard() {
 }
 
 function ImportResult({ batch, onImportAnother }: { batch: ImportBatch; onImportAnother: () => void }) {
+  const rowErrors = batch.errors.filter((error) => error.code !== 'DUPLICATE_ROW');
+  const duplicateRows = batch.errors.filter((error) => error.code === 'DUPLICATE_ROW');
   const title = batch.status === 'COMPLETED'
     ? 'Importación completada'
     : batch.status === 'PARTIAL'
@@ -294,14 +247,14 @@ function ImportResult({ batch, onImportAnother }: { batch: ImportBatch; onImport
       </dl>
       <div>
         <h3 className="font-semibold text-ink-800">Errores por fila</h3>
-        {batch.errors.length < batch.failed && (
+        {rowErrors.length < batch.failed && (
           <p role="status" className="mt-2 text-sm text-ink-600">
-            Solo se muestra una parte de los errores ({batch.errors.length} de {batch.failed} movimientos fallidos).
+            Solo se muestra una parte de los errores ({rowErrors.length} de {batch.failed} movimientos fallidos).
           </p>
         )}
-        {batch.errors.length ? (
+        {rowErrors.length ? (
           <ul className="mt-2 space-y-2">
-            {batch.errors.map((error, index) => (
+            {rowErrors.map((error, index) => (
               <li key={`${error.row}-${error.code}-${index}`} className="rounded-md border border-danger-200 p-3 text-sm">
                 {error.row > 0
                   ? <><span className="font-medium">Fila {error.row} · {error.code}:</span> {error.message}</>
@@ -311,6 +264,18 @@ function ImportResult({ batch, onImportAnother }: { batch: ImportBatch; onImport
           </ul>
         ) : <p className="mt-2 text-sm text-ink-600">No hay errores por fila.</p>}
       </div>
+      {duplicateRows.length > 0 && (
+        <div>
+          <h3 className="font-semibold text-ink-800">Filas duplicadas</h3>
+          <ul className="mt-2 space-y-2">
+            {duplicateRows.map((duplicate, index) => (
+              <li key={`${duplicate.row}-${duplicate.code}-${index}`} className="rounded-md border border-ink-200 p-3 text-sm">
+                <span className="font-medium">Fila {duplicate.row} · {duplicate.code}:</span> {duplicate.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <button type="button" onClick={onImportAnother} className="min-h-11 rounded-md bg-brand-600 px-4 font-medium text-white hover:bg-brand-700">
         Importar otro archivo
       </button>

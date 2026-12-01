@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import uuid
 from collections import Counter
@@ -57,8 +56,8 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def row_hash(user_id: uuid.UUID, wallet_id: uuid.UUID, row: ParsedRow, occurrence: int) -> str:
-    """Huella de idempotencia. `occurrence` = n.º de veces que la misma fila aparece en el archivo."""
+def row_hash(user_id: uuid.UUID, wallet_id: uuid.UUID, row: ParsedRow) -> str:
+    """Huella estable de idempotencia para una transacción importada."""
     parts = (
         str(user_id),
         str(wallet_id),
@@ -67,7 +66,6 @@ def row_hash(user_id: uuid.UUID, wallet_id: uuid.UUID, row: ParsedRow, occurrenc
         row.tx_date.isoformat(),
         row.concept.casefold(),
         row.currency,
-        str(occurrence),
     )
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
@@ -77,23 +75,12 @@ def row_hash(user_id: uuid.UUID, wallet_id: uuid.UUID, row: ParsedRow, occurrenc
 # ---------------------------------------------------------------------------
 def _check_size(data: bytes) -> None:
     if len(data) > parser.MAX_FILE_BYTES:
-        raise AppError(413, "FILE_TOO_LARGE", "El archivo supera los 5 MB.")
-
-
-def parse_mapping(raw: str | None) -> dict[str, str] | None:
-    """El mapping llega como JSON en multipart: {"fecha": "Columna del archivo", ...}."""
-    if raw is None or not raw.strip():
-        return None
-    invalid = AppError(422, "INVALID_MAPPING", "El mapeo de columnas no es válido.")
-    try:
-        value = json.loads(raw)
-    except ValueError:
-        raise invalid from None
-    if not isinstance(value, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
-    ):
-        raise invalid
-    return {k: v for k, v in value.items() if v.strip()}  # "" = campo opcional sin columna
+        raise AppError(
+            413,
+            "FILE_TOO_LARGE",
+            "El archivo supera el límite permitido (5 MB o 1000 filas). "
+            "Divídelo en archivos más pequeños e inténtalo de nuevo.",
+        )
 
 
 def preview_import(filename: str | None, data: bytes) -> parser.Preview:
@@ -107,11 +94,10 @@ def start_import(
     filename: str | None,
     data: bytes,
     limiter: RateLimiter,
-    mapping: dict[str, str] | None = None,
 ) -> tuple[ImportBatch, parser.ParsedFile]:
     limiter.hit("import", user.user_id, IMPORTS_PER_MINUTE)
     _check_size(data)
-    parsed = parser.parse_file(filename, data, mapping)  # extensión, firma, columnas y filas
+    parsed = parser.parse_file(filename, data)  # extensión, firma, columnas y filas
 
     expire_stale(db, user.user_id)
     in_progress = AppError(409, "IMPORT_IN_PROGRESS", "Ya tienes una importación en curso.")
@@ -231,7 +217,17 @@ def _process_chunk(ctx: _Context, chunk: list[ParsedRow]) -> _Chunk:
             row.currency,
         )
         ctx.seen[key] += 1
-        digest = row_hash(ctx.user.user_id, wallet.wallet_id, row, ctx.seen[key])
+        if ctx.seen[key] > 1:
+            result.duplicated += 1
+            result.errors.append(
+                RowError(
+                    row.row_number,
+                    "DUPLICATE_ROW",
+                    "Fila duplicada; no se creó un movimiento.",
+                )
+            )
+            continue
+        digest = row_hash(ctx.user.user_id, wallet.wallet_id, row)
         prepared.append((row, wallet, digest))
 
     existing = repository.existing_hashes(db, ctx.user.user_id, [h for _, _, h in prepared])
@@ -241,12 +237,10 @@ def _process_chunk(ctx: _Context, chunk: list[ParsedRow]) -> _Chunk:
             result.duplicated += 1
             continue
         is_income = row.tx_type == "INGRESO"
-        category = None
-        if not is_income:
-            category = ctx.category_for(row)
-            if category is None:
-                category = ctx.fallback_category()
-                result.fallback += 1
+        category = ctx.category_for(row)
+        if category is None:
+            category = ctx.fallback_category()
+            result.fallback += 1
         created.append(
             Transaction(
                 user_id=ctx.user.user_id,
@@ -353,7 +347,7 @@ def _run(
         batch.created_count += result.created
         batch.duplicated_count += result.duplicated
         batch.fallback_count += result.fallback
-        batch.failed_count += len(result.errors)
+        batch.failed_count += sum(error.code != "DUPLICATE_ROW" for error in result.errors)
         errors.extend(_error_dict(e) for e in result.errors)
         batch.errors = errors[:MAX_STORED_ERRORS]
         batch.heartbeat_at = _now()
