@@ -96,6 +96,31 @@ describe('HistoryPage', () => {
     if (new Date().getDate() > 1) expect(screen.getByText('Ayer')).toBeInTheDocument();
   });
 
+  it('muestra el origen Importación en el detalle de una transacción importada', async () => {
+    transactions = [
+      ...makeTransactions(),
+      {
+        id: 'tx-imported',
+        type: 'EXPENSE',
+        amount: '45.50',
+        currency: 'PEN',
+        concept: 'Transacción importada',
+        transaction_date: new Date().toISOString().slice(0, 10),
+        wallet_id: wallet.id,
+        category: foodCategory,
+        source: 'IMPORT',
+      },
+    ];
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: /Transacción importada, gasto de/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Detalle del movimiento' });
+
+    expect(within(dialog).getByText('Origen')).toBeInTheDocument();
+    expect(within(dialog).getByText('Importación')).toBeInTheDocument();
+  });
+
   it('un ingreso sin categoría no ofrece cambios de categoría en el detalle y tolera el filtro por categoría', async () => {
     const user = userEvent.setup();
     renderPage();

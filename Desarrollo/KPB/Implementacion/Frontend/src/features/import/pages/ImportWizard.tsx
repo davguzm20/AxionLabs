@@ -255,6 +255,7 @@ export function ImportWizard() {
               <div className="h-full bg-brand-600 transition-all" style={{ width: `${progressPercent}%` }} />
             </div>
             <p role="status" className="text-sm text-ink-700">{batch.processed_rows} de {batch.total_rows} movimientos procesados</p>
+            {createMutation.error && <p role="status" className="text-sm text-ink-700">{createMutation.error.message}</p>}
           </section>
         )}
 

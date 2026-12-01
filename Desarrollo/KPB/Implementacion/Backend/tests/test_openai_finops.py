@@ -119,7 +119,20 @@ def test_vision_openai_failure_returns_ocr_unavailable(monkeypatch) -> None:
     assert (exc.value.status_code, exc.value.code) == (503, "OCR_UNAVAILABLE")
 
 
-def test_transcription_uses_openai_with_hard_cost_limits(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("mime_type", "extension", "language", "expected_language"),
+    [
+        ("audio/webm", ".webm", "es-PE", "es"),
+        ("audio/ogg", ".ogg", "es-MX", "es"),
+        ("audio/mpeg", ".mp3", "en-US", "en"),
+        ("audio/wav", ".wav", "es", "es"),
+        ("audio/mp4", ".mp4", "es-PE", "es"),
+        ("audio/aac", ".m4a", "es-PE", "es"),
+    ],
+)
+def test_transcription_uses_openai_with_hard_cost_limits(
+    monkeypatch, mime_type, extension, language, expected_language
+) -> None:
     openai_client = Mock()
     openai_client.audio.transcriptions.create.return_value = SimpleNamespace(
         text="Gasté 15 soles en el menú",
@@ -135,7 +148,7 @@ def test_transcription_uses_openai_with_hard_cost_limits(monkeypatch) -> None:
     )
 
     with patch("openai.OpenAI", return_value=openai_client) as openai_constructor:
-        result = transcription.transcribe(b"sample audio", "audio/webm")
+        result = transcription.transcribe(b"sample audio", mime_type, language)
 
     assert result.text == "Gasté 15 soles en el menú"
     assert result.duration_seconds == 4.25
@@ -146,8 +159,8 @@ def test_transcription_uses_openai_with_hard_cost_limits(monkeypatch) -> None:
     )
     openai_client.audio.transcriptions.create.assert_called_once_with(
         model="whisper-1",
-        file=("audio.webm", b"sample audio", "audio/webm"),
-        language="es",
+        file=(f"audio{extension}", b"sample audio", mime_type),
+        language=expected_language,
     )
 
 

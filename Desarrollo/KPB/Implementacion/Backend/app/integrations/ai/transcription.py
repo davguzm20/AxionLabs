@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import io
 
 from app.config import get_ai_settings
 from app.core.errors import AppError
@@ -40,9 +39,6 @@ def transcribe(audio: bytes, mime_type: str, language: str = "es-PE") -> Transcr
     elif "mp4" in mime_type:
         extension = ".mp4"
 
-    audio_buffer = io.BytesIO(audio)
-    audio_buffer.name = f"audio{extension}"
-
     try:
         model_name = getattr(settings, "openai_stt_model", "whisper-1")
 
@@ -53,7 +49,7 @@ def transcribe(audio: bytes, mime_type: str, language: str = "es-PE") -> Transcr
         )
         response = client.audio.transcriptions.create(
             model=model_name,
-            file=audio_buffer,
+            file=(f"audio{extension}", audio, mime_type),
             language=language.split("-", 1)[0],
         )
     except OpenAIError as exc:
