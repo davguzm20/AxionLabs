@@ -192,15 +192,18 @@ describe('CU03 — flujo de voz del frontend con MSW', () => {
   });
 
   it('C03-CHAT-07: conserva tipo ingreso y moneda USD recibidos en la extracción', async () => {
-    const preview = makeVoicePreview({ type: 'INCOME', currency: 'USD', concept: 'Sueldo', category: salaryCategory });
+    const preview = makeVoicePreview({ type: 'INCOME', currency: 'USD', concept: 'Sueldo', category: null });
     installVoiceHandlers(preview);
     server.use(http.get('*/api/v1/wallets', () => HttpResponse.json({ data: [{ ...testWallet, currency: 'USD' }] })));
     renderChat();
     const { user } = await sendAudio();
     expect(await screen.findByText('$ 15.00')).toBeInTheDocument();
+    expect(screen.queryByText('Categoría')).not.toBeInTheDocument();
     await acceptPreview(user);
     await screen.findByRole('heading', { name: 'Transacción registrada' });
-    expect(save.mock.calls[0]?.[0].body).toMatchObject({ type: 'INCOME', currency: 'USD', category_id: salaryCategory.id });
+    expect(save.mock.calls[0]?.[0].body).toMatchObject({ type: 'INCOME', currency: 'USD', category_id: null });
+    expect(screen.queryByText('Categoría')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cambiar categoría' })).not.toBeInTheDocument();
   });
 
   it('C03-CHAT-08: mientras extrae bloquea envíos y no duplica el audio con doble clic', async () => {

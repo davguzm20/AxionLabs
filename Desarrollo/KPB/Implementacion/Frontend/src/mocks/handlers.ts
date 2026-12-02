@@ -2,6 +2,7 @@ import { http, HttpResponse } from 'msw';
 import type { Wallet } from '../features/wallets/types/wallet.types';
 import type { Budget, BudgetCreatePayload, BudgetPeriodType, BudgetStatus, BudgetThreshold, Currency } from '../features/budgets/types/budget.types';
 import type { UserNotification } from '../features/notifications/types/notification.types';
+import type { ImportBatch, ImportPreview } from '../features/import/types/import.types';
 import { budgetToday, getCurrentBudgetPeriod, validBudgetDate } from './budgetPeriods';
 
 function readStored<T>(key: string, fallback: T): T {
@@ -23,8 +24,8 @@ type MockTransaction = {
   concept: string;
   transaction_date: string;
   wallet_id: string;
-  category: MockCategory;
-  source: 'TEXT' | 'MANUAL' | 'VOICE' | 'RECEIPT';
+  category: MockCategory | null;
+  source: 'TEXT' | 'MANUAL' | 'VOICE' | 'RECEIPT' | 'IMPORT';
   needs_review?: boolean;
   created_at?: string;
 };
@@ -52,6 +53,7 @@ const categoryCatalog = readStored<MockCategory[]>('mock_categories_v1', categor
 const savedTransactions = new Map<string, MockTransaction>(readStored<MockTransaction[]>('mock_transactions_v1', createSeedTransactions()).map((transaction) => [transaction.id, transaction]));
 const savedTextResponses = new Map<string, unknown>();
 const savedTransactionResponses = new Map<string, unknown>();
+const savedImportBatches = new Map<string, ImportBatch>();
 let transactionPostCallCount = 0;
 const recoveryIds = new Set<string>();
 const resetTokens = new Set<string>();
@@ -228,6 +230,7 @@ export function resetBudgetMocks() {
   savedBudgets = createSeedBudgets();
   savedTextResponses.clear();
   savedTransactionResponses.clear();
+  savedImportBatches.clear();
   transactionPostCallCount = 0;
   resetWalletMocks();
   savedNotifications = [];
@@ -291,10 +294,31 @@ function spentInMonth(categoryId: string, date: string): string {
   const month = date.slice(0, 7);
   const total = [...savedTransactions.values()]
     .filter((transaction) => transaction.type === 'EXPENSE'
-      && transaction.category.id === categoryId
+      && transaction.category?.id === categoryId
       && transaction.transaction_date.startsWith(month))
     .reduce((sum, transaction) => sum + amountToCents(transaction.amount), 0n);
   return centsToMoney(total);
+}
+
+function monthlyConsumedByCurrency(categoryId: string): Array<{ currency: Currency; amount: string }> {
+  const month = budgetToday().slice(0, 7);
+  const totals = new Map<Currency, bigint>();
+
+  for (const transaction of savedTransactions.values()) {
+    if (transaction.type !== 'EXPENSE'
+      || transaction.category?.id !== categoryId
+      || !transaction.transaction_date.startsWith(month)
+      || (transaction.currency !== 'PEN' && transaction.currency !== 'USD')) {
+      continue;
+    }
+
+    const currency = transaction.currency;
+    totals.set(currency, (totals.get(currency) ?? 0n) + amountToCents(transaction.amount));
+  }
+
+  return [...totals.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([currency, cents]) => ({ currency, amount: centsToMoney(cents) }));
 }
 
 function updateWalletBalance(wallet: Wallet, type: TransactionType, amount: string) {
@@ -311,7 +335,7 @@ function budgetAlertKey(budget: Budget, percentage: number): string {
 function synchronizeBudget(budget: Budget) {
   Object.assign(budget, getCurrentBudgetPeriod(budget.period_type, budget.start_date, budget.period_days));
   const consumed = [...savedTransactions.values()].filter((transaction) => transaction.type === 'EXPENSE'
-    && transaction.category.id === budget.category.id && transaction.currency === budget.currency
+    && transaction.category?.id === budget.category.id && transaction.currency === budget.currency
     && transaction.transaction_date >= budget.period_start && transaction.transaction_date <= budget.period_end)
     .reduce((sum, transaction) => sum + amountToCents(transaction.amount), 0n);
   const limit = amountToCents(budget.amount);
@@ -481,6 +505,18 @@ function findSuggestedCategory(type: TransactionType, concept: string): MockCate
   return categoryCatalog.find(({ id }) => id === matchedId) ?? fallback;
 }
 
+function classifyMockTransactionType(text: string): TransactionType {
+  const normalized = text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLocaleLowerCase('es-PE');
+  if (/\b(gaste|pague|compre|consumi)\b/u.test(normalized)) return 'EXPENSE';
+  if (/\b(me pagaron|cobre|ingreso|sueldo|abono|deposito recibido|recibi|gane|ganar|premio|loteria|me depositaron|me transfirieron|devolucion|venta|vendi|freelance)\b/u.test(normalized)) {
+    return 'INCOME';
+  }
+  return 'EXPENSE';
+}
+
 export const handlers = [
   http.get('*/health', () => HttpResponse.json({ status: 'ok' })),
   http.get('*/api/v1/categories', () => HttpResponse.json(
@@ -500,6 +536,90 @@ export const handlers = [
     persistMockBudgets();
     return HttpResponse.json(category, { status: 201 });
   }),
+  http.post('*/transactions/import/preview', async ({ request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const formData = await request.formData();
+    const file = formData.get('file');
+    if (!file || typeof file === 'string') return mockErrorResponse(422, 'INVALID_FILE_FORMAT', 'Selecciona un archivo .xlsx o .csv válido.');
+    if (!/\.(xlsx|csv)$/iu.test(file.name)) return mockErrorResponse(415, 'UNSUPPORTED_MEDIA_TYPE', 'El formato debe ser .xlsx o .csv.');
+    if (file.size > 5 * 1024 * 1024) return mockErrorResponse(413, 'FILE_TOO_LARGE', 'El archivo no puede superar los 5 MB.');
+    const preview: ImportPreview = {
+      headers: ['Fecha', 'Importe', 'Tipo', 'Concepto', 'Categoría', 'Monedero', 'Moneda'],
+      sample_rows: [
+        ['2026-11-01', '15.00', 'Gasto', 'Almuerzo', 'Alimentación', 'BCP', 'PEN'],
+        ['2026-11-02', '45.50', 'Gasto', 'Transporte', 'Transporte', 'BCP', 'PEN'],
+      ],
+    };
+    return HttpResponse.json(preview);
+  }),
+  http.get('*/transactions/import', ({ request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const data = [...savedImportBatches.values()]
+      .sort((first, second) => second.created_at.localeCompare(first.created_at));
+    return HttpResponse.json({ data });
+  }),
+  http.post('*/transactions/import', async ({ request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const hasActiveBatch = [...savedImportBatches.values()].some((batch) => batch.status === 'PENDING' || batch.status === 'PROCESSING');
+    if (hasActiveBatch) return mockErrorResponse(409, 'IMPORT_IN_PROGRESS', 'Ya hay una importación en curso.');
+    const formData = await request.formData();
+    const file = formData.get('file');
+    if (!file || typeof file === 'string') return mockErrorResponse(422, 'INVALID_FILE_FORMAT', 'Selecciona un archivo .xlsx o .csv válido.');
+    if (!/\.(xlsx|csv)$/iu.test(file.name)) return mockErrorResponse(415, 'UNSUPPORTED_MEDIA_TYPE', 'El formato debe ser .xlsx o .csv.');
+    if (file.size > 5 * 1024 * 1024) return mockErrorResponse(413, 'FILE_TOO_LARGE', 'El archivo no puede superar los 5 MB.');
+    let parsedMapping: unknown;
+    try {
+      parsedMapping = JSON.parse(String(formData.get('mapping'))) as unknown;
+    } catch {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'El mapeo de columnas no es válido.');
+    }
+    if (!parsedMapping || typeof parsedMapping !== 'object' || Array.isArray(parsedMapping)) {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'El mapeo de columnas no es válido.');
+    }
+    const mapping = parsedMapping as Record<string, unknown>;
+    if (['fecha', 'monto', 'tipo', 'concepto'].some((field) => typeof mapping[field] !== 'string' || !mapping[field])) {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'Asigna fecha, monto, tipo y concepto.');
+    }
+    const mappedColumns = Object.values(mapping).filter((column): column is string => typeof column === 'string');
+    if (new Set(mappedColumns).size !== mappedColumns.length) {
+      return mockErrorResponse(422, 'INVALID_MAPPING', 'No repitas columnas en el mapeo.');
+    }
+    const batch: ImportBatch = {
+      id: crypto.randomUUID(),
+      filename: file.name,
+      status: 'PENDING',
+      total_rows: 2,
+      processed_rows: 0,
+      created: 0,
+      duplicated: 0,
+      failed: 0,
+      assigned_to_others: 0,
+      errors: [],
+      created_at: new Date().toISOString(),
+      finished_at: null,
+    };
+    savedImportBatches.set(batch.id, batch);
+    return HttpResponse.json(batch, { status: 202 });
+  }),
+  http.get('*/transactions/import/:id', ({ params, request }) => {
+    if (!hasSession(request)) return sessionExpired();
+    const savedBatch = savedImportBatches.get(String(params.id));
+    if (!savedBatch) return mockErrorResponse(404, 'IMPORT_NOT_FOUND', 'No encontramos esta importación.');
+    let updatedBatch = savedBatch;
+    if (savedBatch.status === 'PENDING') {
+      updatedBatch = { ...savedBatch, status: 'PROCESSING', processed_rows: 1 };
+    } else if (savedBatch.status === 'PROCESSING') {
+      updatedBatch = {
+        ...savedBatch,
+        status: 'COMPLETED',
+        processed_rows: savedBatch.total_rows,
+        created: savedBatch.total_rows,
+        finished_at: new Date().toISOString(),
+      };
+    }
+    savedImportBatches.set(updatedBatch.id, updatedBatch);
+    return HttpResponse.json(updatedBatch);
+  }),
   http.get('*/transactions/summary', ({ request }) => {
     if (!hasSession(request)) return sessionExpired();
     const query = new URL(request.url).searchParams;
@@ -507,7 +627,7 @@ export const handlers = [
       if (query.get('date_from') && transaction.transaction_date < query.get('date_from')!) return false;
       if (query.get('date_to') && transaction.transaction_date > query.get('date_to')!) return false;
       if (query.get('type') && transaction.type !== query.get('type')) return false;
-      if (query.get('category_id') && transaction.category.id !== query.get('category_id')) return false;
+      if (query.get('category_id') && transaction.category?.id !== query.get('category_id')) return false;
       if (query.get('wallet_id') && transaction.wallet_id !== query.get('wallet_id')) return false;
       const search = query.get('q')?.trim().toLocaleLowerCase('es-PE');
       if (search && !transaction.concept.toLocaleLowerCase('es-PE').includes(search)) return false;
@@ -539,7 +659,7 @@ export const handlers = [
       if (query.get('date_from') && transaction.transaction_date < query.get('date_from')!) return false;
       if (query.get('date_to') && transaction.transaction_date > query.get('date_to')!) return false;
       if (query.get('type') && transaction.type !== query.get('type')) return false;
-      if (query.get('category_id') && transaction.category.id !== query.get('category_id')) return false;
+      if (query.get('category_id') && transaction.category?.id !== query.get('category_id')) return false;
       if (query.get('wallet_id') && transaction.wallet_id !== query.get('wallet_id')) return false;
       const search = query.get('q')?.trim().toLocaleLowerCase('es-PE');
       if (search && !transaction.concept.toLocaleLowerCase('es-PE').includes(search)) return false;
@@ -705,7 +825,9 @@ export const handlers = [
       && category.status !== 'INACTIVE' && (!categoryId || category.id === categoryId)
       && !hasActiveBudgetForCategory(category.id)).map((category) => ({
         id: null, category, currency: null, amount: null, period_type: null, start_date: null, period_days: null,
-        period_start: null, period_end: null, consumed: null, remaining: null, percentage: 0, status: 'NONE', thresholds: [],
+        period_start: null, period_end: null, consumed: null, remaining: null,
+        monthly_consumed_by_currency: monthlyConsumedByCurrency(category.id),
+        status: 'NONE', thresholds: [],
       })) : [];
     return HttpResponse.json({ data: [...data, ...withoutCap] });
   }),
@@ -1061,7 +1183,7 @@ export const handlers = [
 
     const [whole = '0', fraction = ''] = amountMatch[0].replace(',', '.').split('.');
     const amount = `${BigInt(whole)}.${fraction.padEnd(2, '0')}`;
-    const type: TransactionType = /pagaron|ingreso|recib(?:i|\u00ed)|sueldo|freelance|vend(?:i|\u00ed)/iu.test(text) ? 'INCOME' : 'EXPENSE';
+    const type = classifyMockTransactionType(text);
     const rawConcept = /^\s*\d+(?:[.,]\d{1,2})?\s*$/u.test(text)
       ? 'Gasto general'
       : text.match(/\b(?:en|por|de)\s+(.+)$/iu)?.[1] ?? text.replace(amountMatch[0], '');
@@ -1071,7 +1193,7 @@ export const handlers = [
       .replace(/\s+/gu, ' ')
       .trim()
       .replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase('es-PE')) || 'Sin concepto';
-    const category = findSuggestedCategory(type, concept);
+    const category = type === 'INCOME' ? null : findSuggestedCategory(type, concept);
     const wallet = body.wallet_id
       ? savedWallets.find(({ id }) => id === body.wallet_id)
       : savedWallets.find(({ is_default }) => is_default);
@@ -1107,8 +1229,8 @@ export const handlers = [
       concept: string;
       occurred_at?: string;
       wallet_id: string;
-      category_id: string;
-      category_source: 'manual' | 'suggested';
+      category_id?: string | null;
+      category_source?: 'manual' | 'suggested' | null;
       source?: string;
       original_text?: string;
     };
@@ -1116,7 +1238,7 @@ export const handlers = [
     if (cachedResponse) return HttpResponse.json(cachedResponse, { status: 201 });
     const type: TransactionType = body.type.toUpperCase() === 'INCOME' ? 'INCOME' : 'EXPENSE';
     const transactionDate = body.occurred_at?.slice(0, 10) ?? today();
-    if (body.category_source !== 'manual' && body.category_source !== 'suggested') {
+    if (type === 'EXPENSE' && body.category_source !== 'manual' && body.category_source !== 'suggested') {
       return mockErrorResponse(422, 'VALIDATION_ERROR', 'Invalid category source.', [{ field: 'category_source', issue: 'required_or_invalid' }]);
     }
     if (typeof body.amount !== 'string' || !isValidBudgetAmount(body.amount)) {
@@ -1132,9 +1254,11 @@ export const handlers = [
     if (wallet.currency !== body.currency) {
       return mockErrorResponse(422, 'VALIDATION_ERROR', 'The transaction currency does not match the wallet.', [{ field: 'currency', issue: 'mismatch' }]);
     }
-    const category = categoryCatalog.find(({ id, type: categoryType }) => id === body.category_id && categoryType === type);
-    if (!category) {
-      return mockErrorResponse(404, 'CATEGORY_NOT_FOUND', 'The category does not exist in the catalog.', [{ field: 'category_id', issue: 'not_found' }]);
+    const category = type === 'INCOME'
+      ? null
+      : categoryCatalog.find(({ id, type: categoryType }) => id === body.category_id && categoryType === type);
+    if (type === 'EXPENSE' && !category) {
+      return mockErrorResponse(422, 'INVALID_CATEGORY', 'Selecciona una categoría válida.', [{ field: 'category_id', issue: 'required_or_invalid' }]);
     }
 
     const transaction: MockTransaction = {
@@ -1145,7 +1269,7 @@ export const handlers = [
       concept: body.concept,
       transaction_date: transactionDate,
       wallet_id: body.wallet_id,
-      category: { ...category, source: body.category_source },
+      category: category ? { ...category, source: body.category_source ?? undefined } : null,
       source: body.source?.toUpperCase() === 'TEXT' ? 'TEXT' : 'MANUAL',
       created_at: new Date().toISOString(),
     };
@@ -1154,7 +1278,7 @@ export const handlers = [
     if (type === 'EXPENSE') {
       console.log('[MSW] Applying one accepted transaction to its submitted budget category');
     }
-    const alerts = type === 'EXPENSE'
+    const alerts = type === 'EXPENSE' && category
       ? evaluateMockBudgetAlerts({
         categoryId: category.id,
         currency: body.currency,
@@ -1170,15 +1294,17 @@ export const handlers = [
         amount: transaction.amount,
         currency: transaction.currency,
         concept: transaction.concept,
-        category: { id: category.id, name: category.name, source: body.category_source },
+        category: category ? { id: category.id, name: category.name, source: body.category_source ?? undefined } : null,
         wallet: { id: wallet.id, name: wallet.name },
         occurred_at: body.occurred_at ?? `${transactionDate}T12:00:00-05:00`,
         source: body.source ?? 'manual',
       },
-      confirmation_message: `Registr\u00e9 ${body.currency === 'PEN' ? 'S/' : '$'} ${body.amount} en ${category.name}`,
+      confirmation_message: category
+        ? `Registr\u00e9 ${body.currency === 'PEN' ? 'S/' : '$'} ${body.amount} en ${category.name}`
+        : `Registr\u00e9 ${body.currency === 'PEN' ? 'S/' : '$'} ${body.amount} como ingreso`,
       balances: {
         wallet: { id: wallet.id, balance: wallet.balance },
-        category: { id: category.id, spent_month: spentInMonth(category.id, transactionDate) },
+        category: category ? { id: category.id, spent_month: spentInMonth(category.id, transactionDate) } : null,
       },
       alerts,
       budget_alert: mockAlert ? {
@@ -1203,6 +1329,9 @@ export const handlers = [
     }
 
     const body = await request.json() as { category_id?: string; concept?: string; category_source?: 'manual' | 'suggested' };
+    if (existingTransaction.type === 'INCOME' && body.category_id) {
+      return HttpResponse.json({ error: { code: 'INVALID_CATEGORY', message: 'Los ingresos no tienen categoría.', details: [], trace_id: 'req_' + crypto.randomUUID()} }, { status: 422 });
+    }
     const category = categoryCatalog.find(({ id, type }) => id === body.category_id && type === existingTransaction.type);
     if (body.category_id && !category) {
       return HttpResponse.json({ error: { code: 'INVALID_CATEGORY', message: 'La categoría seleccionada no es válida.', details: [], trace_id: 'req_' + crypto.randomUUID()} }, { status: 422 });
@@ -1252,7 +1381,7 @@ export const handlers = [
       currency: string;
       concept: string;
       transaction_date: string;
-      category_id: string;
+      category_id?: string | null;
       wallet_id: string;
     };
     if (typeof body.amount !== 'string' || !isValidBudgetAmount(body.amount)) {
@@ -1265,8 +1394,12 @@ export const handlers = [
     if (wallet.currency !== body.currency) {
       return HttpResponse.json({ error: { code: 'CURRENCY_MISMATCH', message: 'La moneda de la transacción no coincide con el monedero.', details: [], trace_id: 'req_' + crypto.randomUUID()} }, { status: 422 });
     }
-    const category = categoryCatalog.find(({ id, type }) => id === body.category_id && type === body.type)
-      ?? findSuggestedCategory(body.type, '');
+    const category = body.type === 'INCOME'
+      ? null
+      : categoryCatalog.find(({ id, type }) => id === body.category_id && type === body.type);
+    if (body.type === 'EXPENSE' && !category) {
+      return HttpResponse.json({ error: { code: 'INVALID_CATEGORY', message: 'Selecciona una categoría válida.', details: [], trace_id: 'req_' + crypto.randomUUID()} }, { status: 422 });
+    }
     const transaction: MockTransaction = {
       id: crypto.randomUUID(),
       type: body.type,
@@ -1275,13 +1408,13 @@ export const handlers = [
       concept: body.concept,
       transaction_date: body.transaction_date,
       wallet_id: body.wallet_id,
-      category,
+      category: category ?? null,
       source: 'VOICE',
       created_at: new Date().toISOString(),
     };
     savedTransactions.set(transaction.id, transaction);
     updateWalletBalance(wallet, transaction.type, transaction.amount);
-    const alerts = body.type === 'EXPENSE'
+    const alerts = body.type === 'EXPENSE' && category
       ? evaluateMockBudgetAlerts({
         categoryId: category.id,
         currency: body.currency,
@@ -1306,14 +1439,14 @@ export const handlers = [
     }
     return HttpResponse.json({
       preview_id: 'receipt-preview-20261031-001',
-      ocr_text: 'SUPERMERCADO XYZ\nRUC 20123456789\nTOTAL S/ 45.90',
+      ocr_text: 'PAGO YAPE\nTOTAL S/ 5.00',
       extracted: {
         type: 'EXPENSE',
-        amount: '45.90',
+        amount: '5.00',
         currency: 'PEN',
-        concept: 'Supermercado XYZ',
-        merchant: 'Supermercado XYZ',
-        ruc: '20123456789',
+        concept: 'Pago por Yape',
+        merchant: 'Yape',
+        ruc: null,
         transaction_date: today(),
         wallet_id: '4d6b3036-4290-4bde-aea4-375c779ef48b',
         category: { id: 'f61d5fcc-730a-48d9-81dc-1db75ce4af16', name: 'Alimentación', icon: 'utensils', type: 'EXPENSE' },
@@ -1329,7 +1462,7 @@ export const handlers = [
       currency: string;
       concept: string;
       transaction_date: string;
-      category_id: string;
+      category_id?: string | null;
       wallet_id: string;
     };
     if (typeof body.amount !== 'string' || !isValidBudgetAmount(body.amount)) {
@@ -1342,8 +1475,12 @@ export const handlers = [
     if (wallet.currency !== body.currency) {
       return HttpResponse.json({ error: { code: 'CURRENCY_MISMATCH', message: 'La moneda de la transacción no coincide con el monedero.', details: [], trace_id: 'req_' + crypto.randomUUID()} }, { status: 422 });
     }
-    const category = categoryCatalog.find(({ id, type }) => id === body.category_id && type === body.type)
-      ?? findSuggestedCategory(body.type, '');
+    const category = body.type === 'INCOME'
+      ? null
+      : categoryCatalog.find(({ id, type }) => id === body.category_id && type === body.type);
+    if (body.type === 'EXPENSE' && !category) {
+      return HttpResponse.json({ error: { code: 'INVALID_CATEGORY', message: 'Selecciona una categoría válida.', details: [], trace_id: 'req_' + crypto.randomUUID()} }, { status: 422 });
+    }
     const transaction: MockTransaction = {
       id: crypto.randomUUID(),
       type: body.type,
@@ -1352,13 +1489,13 @@ export const handlers = [
       concept: body.concept,
       transaction_date: body.transaction_date,
       wallet_id: body.wallet_id,
-      category,
+      category: category ?? null,
       source: 'RECEIPT',
       created_at: new Date().toISOString(),
     };
     savedTransactions.set(transaction.id, transaction);
     updateWalletBalance(wallet, transaction.type, transaction.amount);
-    const alerts = body.type === 'EXPENSE'
+    const alerts = body.type === 'EXPENSE' && category
       ? evaluateMockBudgetAlerts({
         categoryId: category.id,
         currency: body.currency,
@@ -1457,12 +1594,9 @@ handlers.unshift(
       return HttpResponse.json({ error: { code: 'INVALID_AMOUNT', message: 'Ingresa un monto válido mayor que cero.', details: [], trace_id: 'req_' + crypto.randomUUID()} }, { status: 422 });
     }
 
-    const type: TransactionType = /pagaron|ingreso|recib[ií]|sueldo|freelance|vend[ií]/iu.test(text) ? 'INCOME' : 'EXPENSE';
+    const type = classifyMockTransactionType(text);
     const concept = text.replace(amountMatch[0], '').replace(/\b(sol(?:es)?|pen|s\/)\b/giu, '').trim() || 'Gasto general';
-    const foodCategoryId = 'f61d5fcc-730a-48d9-81dc-1db75ce4af16';
-    const category = type === 'EXPENSE' && (amount === '200.00' || amount === '500.00')
-      ? categoryCatalog.find(({ id }) => id === foodCategoryId)!
-      : findSuggestedCategory(type, concept);
+    const category = type === 'INCOME' ? null : findSuggestedCategory(type, concept);
     const wallet = body.wallet_id
       ? savedWallets.find(({ id }) => id === body.wallet_id)
       : savedWallets.find(({ is_default }) => is_default);
@@ -1485,7 +1619,7 @@ handlers.unshift(
     savedTransactions.set(transaction.id, transaction);
     updateWalletBalance(wallet, type, amount);
 
-    const alerts = type === 'EXPENSE'
+    const alerts = type === 'EXPENSE' && category
       ? evaluateMockBudgetAlerts({
         categoryId: category.id,
         currency: wallet.currency,

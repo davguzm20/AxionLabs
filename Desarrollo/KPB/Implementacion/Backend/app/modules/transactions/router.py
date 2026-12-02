@@ -1,6 +1,7 @@
 """Controlador FastAPI (Router) para el módulo de Transacciones (CU02, CU03 y CU04).
 
 Rutas expuestas:
+- POST /api/v1/transactions: Persiste un borrador de transacción ya confirmado.
 - POST /api/v1/transactions/text: Registra una transacción procesando texto libre con IA (CU02).
 - POST /api/v1/transactions/voice: Transcribe una nota de voz y genera vista previa (CU03 - Paso 1).
 - POST /api/v1/transactions/voice/confirm: Guarda la nota de voz revisada (CU03 - Paso 2).
@@ -34,6 +35,7 @@ from app.modules.transactions import repository, service
 from app.modules.transactions.audio_validation import MAX_AUDIO_BYTES
 from app.modules.transactions.schemas import (
     CategoryInfo,
+    ConfirmedTransactionRequest,
     ReceiptConfirmRequest,
     ReceiptPreviewResponse,
     TextPreviewResponse,
@@ -75,6 +77,27 @@ Bus = Annotated[NotificationBus, Depends(get_notification_bus)]
 # =============================================================================
 # Endpoints CU02: Transacción por Texto Libre
 # =============================================================================
+
+@router.post(
+    "",
+    response_model=TextTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Registrar un borrador de transacción confirmado",
+)
+def create_confirmed_transaction(
+    data: ConfirmedTransactionRequest,
+    db: DbSession,
+    current: Current,
+    bus: Annotated[NotificationBus, Depends(get_notification_bus)],
+) -> TextTransactionResponse:
+    """Guarda los campos revisados y confirmados por el usuario en el chat."""
+    return service.create_from_confirmed_draft(
+        db=db,
+        user=current.user,
+        data=data,
+        bus=bus,
+    )
+
 
 @extractions_router.post(
     "/text",
@@ -354,7 +377,13 @@ def get_transaction(
     if transaction is None:
         raise AppError(404, "TRANSACTION_NOT_FOUND", "Transacción no encontrada.")
 
-    category_name = transaction.category.name if transaction.category else "Otros"
+    category = None
+    if transaction.category_id is not None:
+        category = CategoryInfo(
+            id=transaction.category_id,
+            name=transaction.category.name if transaction.category else "Otros",
+            icon="tag",
+        )
     tx_date_str = transaction.transacted_at.date().isoformat()
     created_str = transaction.created_at.isoformat() if transaction.created_at else tx_date_str
 
@@ -367,12 +396,8 @@ def get_transaction(
         merchant=None,
         transaction_date=tx_date_str,
         wallet_id=transaction.wallet_id,
-        category=CategoryInfo(
-            id=transaction.category_id,
-            name=category_name,
-            icon="tag",
-        ),
-        source="TEXT",
+        category=category,
+        source=service._SOURCE_MAP.get(transaction.source_type, "TEXT"),
         needs_review=False,
         created_at=created_str,
     )

@@ -32,6 +32,8 @@ BudgetStatus = _entities.BudgetStatus
 BudgetThreshold = _entities.BudgetThreshold
 Category = _entities.Category
 Currency = _entities.Currency
+ImportBatch = _entities.ImportBatch
+ImportStatus = _entities.ImportStatus
 Notification = _entities.Notification
 NotificationStatus = _entities.NotificationStatus
 NotificationType = _entities.NotificationType
@@ -57,6 +59,8 @@ __all__ = [
     "BudgetThreshold",
     "Category",
     "Currency",
+    "ImportBatch",
+    "ImportStatus",
     "Notification",
     "NotificationStatus",
     "NotificationType",

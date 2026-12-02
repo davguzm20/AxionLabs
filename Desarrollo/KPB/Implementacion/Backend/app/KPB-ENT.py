@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    JSON,
     Numeric,
     SmallInteger,
     String,
@@ -25,7 +26,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ENUM, UUID
+from sqlalchemy.dialects.postgresql import ENUM, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 try:
@@ -130,6 +131,7 @@ class SourceType(str, enum.Enum):
     TEXTO = "TEXTO"
     VOZ = "VOZ"
     OCR = "OCR"
+    IMPORTACION = "IMPORTACION"
 
     @property
     def api_value(self) -> str:
@@ -137,6 +139,7 @@ class SourceType(str, enum.Enum):
             SourceType.TEXTO: "text",
             SourceType.VOZ: "voice",
             SourceType.OCR: "receipt",
+            SourceType.IMPORTACION: "import",
         }[self]
 
     @classmethod
@@ -150,6 +153,8 @@ class SourceType(str, enum.Enum):
             "VOZ": cls.VOZ,
             "RECEIPT": cls.OCR,
             "OCR": cls.OCR,
+            "IMPORT": cls.IMPORTACION,
+            "IMPORTACION": cls.IMPORTACION,
         }
         if normalized not in mapping:
             raise ValueError(f"Canal de origen no válido: {value}")
@@ -185,6 +190,14 @@ class NotificationType(str, enum.Enum):
 class NotificationStatus(str, enum.Enum):
     UNREAD = "UNREAD"
     READ = "READ"
+
+
+class ImportStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
 
 
 class AccessStatus(str, enum.Enum):
@@ -461,9 +474,29 @@ class Transaction(Base):
             name="fk_transactions_wallet_user",
         ),
         CheckConstraint("amount > 0", name="chk_transactions_amount"),
+        CheckConstraint(
+            "type = 'INGRESO' OR category_id IS NOT NULL",
+            name="chk_transactions_income_category",
+        ),
         Index("idx_transactions_user_date", "user_id", text("transacted_at DESC")),
         Index("idx_transactions_wallet_id", "wallet_id"),
         Index("idx_transactions_category", "category_id", "transacted_at"),
+        # SC-KPB-009: resumen mensual (migrations/KPB-MA-002-reportes.sql)
+        Index(
+            "idx_tx_report_gastos",
+            "user_id",
+            "transacted_at",
+            postgresql_include=["category_id", "amount", "currency"],
+            postgresql_where=text("type = 'GASTO' AND status = 'CONFIRMADA'"),
+        ),
+        # CU09: idempotencia de filas importadas (migrations/KPB-IMP-001-importacion.sql)
+        Index(
+            "uq_transactions_user_external_hash",
+            "user_id",
+            "external_hash",
+            unique=True,
+            postgresql_where=text("external_hash IS NOT NULL"),
+        ),
     )
 
     transaction_id: Mapped[uuid.UUID] = _uuid_pk()
@@ -473,8 +506,8 @@ class Transaction(Base):
         nullable=False,
     )
     wallet_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    category_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("categories.category_id"), nullable=False
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("categories.category_id"), nullable=True
     )
     amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
     type: Mapped[TransactionType] = mapped_column(
@@ -499,6 +532,7 @@ class Transaction(Base):
     source_type: Mapped[SourceType] = mapped_column(
         _pg_enum(SourceType, "source_type_enum"), nullable=False
     )
+    external_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
 
@@ -508,7 +542,7 @@ class Transaction(Base):
         primaryjoin="Wallet.wallet_id == Transaction.wallet_id",
         foreign_keys="Transaction.wallet_id",
     )
-    category: Mapped[Category] = relationship(back_populates="transactions")
+    category: Mapped[Category | None] = relationship(back_populates="transactions")
 
     @validates("amount")
     def _validate_amount(
@@ -548,11 +582,15 @@ class Transaction(Base):
             "amount": f"{quantize_money(self.amount):.2f}",
             "currency": self.currency.value,
             "concept": self.concept,
-            "category": {
-                "id": str(self.category_id),
-                "name": self.category.name if self.category else None,
-                "source": category_source,
-            },
+            "category": (
+                {
+                    "id": str(self.category_id),
+                    "name": self.category.name,
+                    "source": category_source,
+                }
+                if self.category is not None
+                else None
+            ),
             "wallet": {
                 "id": str(self.wallet_id),
                 "name": self.wallet.name if self.wallet else None,
@@ -940,6 +978,62 @@ class Notification(Base):
 
 
 # ---------------------------------------------------------------------------
+# import_batches (CU09)
+# ---------------------------------------------------------------------------
+def _utc_now() -> datetime:
+    return datetime.now(ZoneInfo("UTC"))
+
+
+class ImportBatch(Base):
+    __tablename__ = "import_batches"
+    __table_args__ = (
+        Index(
+            "uq_import_batches_active_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'PROCESSING')"),
+        ),
+        Index("idx_import_batches_user_created", "user_id", text("created_at DESC")),
+    )
+
+    batch_id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[ImportStatus] = mapped_column(
+        _pg_enum(ImportStatus, "import_status_enum"),
+        nullable=False,
+        default=ImportStatus.PENDING,
+        server_default=text("'PENDING'"),
+    )
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    processed_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duplicated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fallback_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # JSON generico con variante JSONB: tambien funciona en las pruebas con SQLite.
+    errors: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=list
+    )
+    # Default en Python ademas del de la BD: la respuesta 202 los necesita sin recargar.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+    )
+    heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:
+        return f"<ImportBatch {self.status.value if self.status else ''} {self.filename}>"
+
+
+# ---------------------------------------------------------------------------
 # access_logs
 # ---------------------------------------------------------------------------
 class AccessLog(Base):
@@ -987,6 +1081,7 @@ __all__ = [
     "NotificationType",
     "NotificationStatus",
     "AccessStatus",
+    "ImportStatus",
     "User",
     "Category",
     "Wallet",
@@ -996,4 +1091,5 @@ __all__ = [
     "Alert",
     "Notification",
     "AccessLog",
+    "ImportBatch",
 ]

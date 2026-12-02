@@ -30,6 +30,7 @@ from tests.fakes import (
 )
 
 TEXT_URL = "/api/v1/transactions/text"
+CONFIRMED_URL = "/api/v1/transactions"
 LIMA_TZ = ZoneInfo("America/Lima")
 
 
@@ -116,6 +117,48 @@ def test_expense_registers_and_updates_balance(
     assert transaction.amount == Decimal("15.00")
 
 
+def test_confirmed_chat_draft_registers_and_updates_balance(
+    client, users, wallets, categories, saved_transactions
+) -> None:
+    user = create_user(users)
+    wallet = add_wallet(wallets, user)
+    category = add_category(categories, "Alimentación")
+    token = login(client).json()["access_token"]
+
+    response = client.post(
+        CONFIRMED_URL,
+        json={
+            "type": "expense",
+            "amount": "15.00",
+            "currency": "PEN",
+            "concept": "Almuerzo",
+            "occurred_at": "2026-10-27T12:00:00-05:00",
+            "wallet_id": str(wallet.wallet_id),
+            "category_id": str(category.category_id),
+            "source": "text",
+            "category_source": "manual",
+        },
+        headers=bearer(token),
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["transaction"]["type"] == "EXPENSE"
+    assert body["transaction"]["amount"] == "15.00"
+    assert body["transaction"]["transaction_date"] == "2026-10-27"
+    assert body["transaction"]["category"]["id"] == str(category.category_id)
+    assert body["wallet_balance"] == "185.00"
+    assert wallet.current_balance == Decimal("185.00")
+
+    transaction = saved_transactions[0]
+    assert transaction.user_id == user.user_id
+    assert transaction.wallet_id == wallet.wallet_id
+    assert transaction.category_id == category.category_id
+    assert transaction.status == TransactionStatus.CONFIRMADA
+    assert transaction.source_type == SourceType.TEXTO
+    assert transaction.source_input is None
+
+
 @pytest.mark.cp("CP-TXT-02")
 def test_income_increases_balance(
     client, users, wallets, categories, saved_transactions
@@ -131,9 +174,56 @@ def test_income_increases_balance(
     body = response.json()
     assert body["transaction"]["type"] == "INCOME"
     assert body["transaction"]["amount"] == "1200.00"
+    assert body["transaction"]["category"] is None
     assert body["wallet_balance"] == "1400.00"
     assert wallet.current_balance == Decimal("1400.00")
     assert saved_transactions[0].type == TransactionType.INGRESO
+    assert saved_transactions[0].category_id is None
+
+
+def test_confirmed_draft_discards_income_category_and_requires_expense_category(
+    client, users, wallets, categories, saved_transactions
+) -> None:
+    user = create_user(users)
+    wallet = add_wallet(wallets, user)
+    category = add_category(categories, "Alimentación")
+    token = login(client).json()["access_token"]
+    payload = {
+        "amount": "15.00",
+        "currency": "PEN",
+        "concept": "Movimiento",
+        "occurred_at": "2026-10-27T12:00:00-05:00",
+        "wallet_id": str(wallet.wallet_id),
+        "source": "text",
+    }
+
+    income = client.post(
+        CONFIRMED_URL,
+        json=payload | {
+            "type": "income",
+            "category_id": str(category.category_id),
+        },
+        headers=bearer(token),
+    )
+    assert income.status_code == 201
+    assert income.json()["transaction"]["category"] is None
+    assert saved_transactions[-1].category_id is None
+
+    missing_expense_category = client.post(
+        CONFIRMED_URL,
+        json=payload | {"type": "expense", "category_id": None},
+        headers=bearer(token),
+    )
+    assert missing_expense_category.status_code == 422
+    assert error_code(missing_expense_category) == "INVALID_CATEGORY"
+
+    expense = client.post(
+        CONFIRMED_URL,
+        json=payload | {"type": "expense", "category_id": str(category.category_id)},
+        headers=bearer(token),
+    )
+    assert expense.status_code == 201
+    assert expense.json()["transaction"]["category"]["id"] == str(category.category_id)
 
 
 @pytest.mark.parametrize(

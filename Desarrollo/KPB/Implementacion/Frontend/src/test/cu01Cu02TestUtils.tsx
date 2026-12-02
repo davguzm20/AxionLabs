@@ -85,14 +85,16 @@ export function makeSavedTextResponse(preview = makeTextPreview()): Api10SavedTr
       id: `saved-${preview.preview_id}`,
       type: extracted.type === 'INCOME' ? 'income' : 'expense',
       amount: extracted.amount ?? '15.00', currency: extracted.currency, concept: extracted.concept,
-      category: { id: extracted.category.id, name: extracted.category.name, source: 'suggested' },
+      category: extracted.category ? { id: extracted.category.id, name: extracted.category.name, source: 'suggested' } : null,
       wallet: { id: extracted.wallet_id ?? testWallet.id, name: testWallet.name },
       occurred_at: `${extracted.transaction_date}T12:00:00-05:00`, source: 'text',
     },
-    confirmation_message: `Registré ${extracted.amount} en ${extracted.category.name}`,
+    confirmation_message: extracted.category
+      ? `Registré ${extracted.amount} en ${extracted.category.name}`
+      : `Registré ${extracted.amount} como ingreso`,
     balances: {
       wallet: { id: testWallet.id, balance: '170.00' },
-      category: { id: extracted.category.id, spent_month: '15.00' },
+      category: extracted.category ? { id: extracted.category.id, spent_month: '15.00' } : null,
     },
     budget_alert: null,
   };

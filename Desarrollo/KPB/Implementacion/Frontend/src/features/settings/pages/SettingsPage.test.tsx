@@ -27,7 +27,7 @@ describe('SettingsPage notification preference', () => {
     });
   });
 
-  it('loads and saves the email preference while keeping in-app alerts active', async () => {
+  it('loads and saves the email notification preference', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
@@ -38,7 +38,9 @@ describe('SettingsPage notification preference', () => {
     const toggle = await screen.findByRole('switch', { name: 'Notificaciones por correo' });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByText('Las alertas dentro de la app siempre están activas; este ajuste controla el correo.')).toBeInTheDocument();
+    expect(screen.queryByText('Las alertas dentro de la app siempre están activas; este ajuste controla el correo.')).not.toBeInTheDocument();
+    expect(screen.getByText('Moneda principal')).toBeInTheDocument();
+    expect(toggle.parentElement).toHaveClass('border-b');
 
     fireEvent.click(toggle);
 

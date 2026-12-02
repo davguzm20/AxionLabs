@@ -5,10 +5,11 @@ Cubre la validación de la imagen, el extractor simulado de visión, la vista
 previa temporal y la persistencia de la transacción con ``source_type = OCR``.
 """
 
+import sys
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
-from unittest.mock import patch
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,8 +17,9 @@ from sqlalchemy import select
 
 from app.core.errors import AppError
 from app.database import get_db
-from app.entities import SourceType, Transaction
+from app.entities import SourceType, Transaction, TransactionType
 from app.integrations.ai import vision
+from app.integrations.redis.notifications import get_notification_bus
 from app.integrations.redis.previews import ReceiptPreviewStore, get_preview_store
 from app.main import app
 from app.modules.auth.deps import CurrentSession, get_current_session
@@ -41,6 +43,14 @@ URL = "/api/v1/transactions/receipt"
 
 # Cabecera JPEG mínima: basta para que la validación por magic bytes la acepte.
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+
+
+class FrozenDateTime(datetime):
+    instant: datetime = datetime(2026, 12, 1, 4, 30, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> datetime:
+        return cls.instant.astimezone(tz) if tz is not None else cls.instant.replace(tzinfo=None)
 
 
 @pytest.fixture
@@ -93,48 +103,149 @@ def test_validate_accepts_jpeg_by_magic_bytes() -> None:
     assert result.data
 
 
-def test_mock_vision_extracts_receipt_fields(monkeypatch) -> None:
+@pytest.mark.parametrize("api_key", [None, "mock"])
+def test_receipt_endpoint_requires_valid_openai_configuration(
+    api, monkeypatch, api_key
+) -> None:
     monkeypatch.setattr(
         vision,
         "get_ai_settings",
-        lambda: type("Settings", (), {"openai_api_key": None})(),
+        lambda: type(
+            "Settings",
+            (),
+            {
+                "openai_api_key": api_key,
+                "openai_vision_model": "gpt-4o-mini",
+                "openai_vision_timeout_seconds": 30.0,
+            },
+        )(),
     )
 
-    receipt = vision.extract_receipt_from_image(b"foto")
+    response = api.post(URL, files={"image": ("boleta.jpg", JPEG, "image/jpeg")})
 
-    assert receipt.amount == Decimal("45.90")
-    assert receipt.currency == "PEN"
-    assert receipt.merchant == "Supermercado Metro"
-    assert receipt.ruc == "20100055237"
-    assert receipt.confidence >= 0.5
-    assert "TOTAL S/ 45.90" in receipt.ocr_text
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "OCR_UNAVAILABLE"
 
 
-def test_receipt_preview_returns_extracted_data(api) -> None:
-    mocked_receipt = vision.ExtractedReceipt(
-        amount=Decimal("45.90"),
-        currency="PEN",
-        merchant="Supermercado Metro",
-        ruc="20100055237",
-        transaction_date=datetime.now(UTC).date(),
-        concept="Supermercado Metro",
-        ocr_text="TOTAL S/ 45.90",
-        confidence=0.88,
+def test_vision_rejects_an_unreadable_receipt(monkeypatch) -> None:
+    class FakeOpenAI:
+        def __init__(self, **_: object) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **__: SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))]
+                    )
+                )
+            )
+
+    monkeypatch.setitem(
+        sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI)
     )
-    with patch(
-        "app.modules.transactions.service.extract_receipt_from_image",
-        return_value=mocked_receipt,
-    ) as extract_receipt:
-        response = api.post(URL, files={"image": ("boleta.jpg", JPEG, "image/jpeg")})
 
-    extract_receipt.assert_called_once()
+    with pytest.raises(AppError) as exc:
+        vision._extract_with_openai_vision(
+            image_bytes=b"foto",
+            mime_type="image/jpeg",
+            api_key="sk-test",
+            model="gpt-4o-mini",
+            today_str=TODAY.isoformat(),
+            default_currency="PEN",
+        )
+
+    assert (exc.value.status_code, exc.value.code) == (422, "IMAGE_UNREADABLE")
+
+
+def test_receipt_preview_uses_openai_vision_result(api, monkeypatch) -> None:
+    monkeypatch.setattr(
+        FrozenDateTime, "instant", datetime(2026, 12, 1, 4, 30, tzinfo=UTC)
+    )
+    monkeypatch.setattr(service, "datetime", FrozenDateTime)
+
+    class FakeOpenAI:
+        def __init__(self, **_: object) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **__: SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                message=SimpleNamespace(
+                                    content=(
+                                        '{"amount":" S/ 5.00 ","currency":"PEN",'
+                                        '"merchant":"Yape","ruc":null,'
+                                        '"transaction_date":"2026-11-22",'
+                                        '"concept":"Pago por Yape",'
+                                        '"ocr_text":"PAGO YAPE TOTAL S/ 5.00",'
+                                        '"confidence":"not-a-number"}'
+                                    )
+                                )
+                            )
+                        ]
+                    )
+                )
+            )
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+    monkeypatch.setattr(
+        vision,
+        "get_ai_settings",
+        lambda: type(
+            "Settings",
+            (),
+            {
+                "openai_api_key": "sk-test",
+                "openai_vision_model": "gpt-4o-mini",
+                "openai_vision_timeout_seconds": 30.0,
+            },
+        )(),
+    )
+
+    response = api.post(URL, files={"image": ("boleta.jpg", JPEG, "image/jpeg")})
 
     assert response.status_code == 200
     body = response.json()
-    assert Decimal(body["extracted"]["amount"]) == Decimal("45.90")
-    assert body["extracted"]["merchant"] == "Supermercado Metro"
+    assert Decimal(body["extracted"]["amount"]) == Decimal("5.00")
+    assert body["extracted"]["merchant"] == "Yape"
+    assert body["extracted"]["merchant"] != "Supermercado Metro"
+    assert body["extracted"]["transaction_date"] == "2026-11-30"
+    assert body["confidence"] == 0.85
     assert body["requires_confirmation"] is True
     assert uuid.UUID(body["preview_id"])
+
+
+def test_receipt_preview_returns_503_for_truncated_openai_json(api, monkeypatch) -> None:
+    class FakeOpenAI:
+        def __init__(self, **_: object) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **__: SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                message=SimpleNamespace(content='{"amount":"5.00"')
+                            )
+                        ]
+                    )
+                )
+            )
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+    monkeypatch.setattr(
+        vision,
+        "get_ai_settings",
+        lambda: type(
+            "Settings",
+            (),
+            {
+                "openai_api_key": "sk-test",
+                "openai_vision_model": "gpt-4o-mini",
+                "openai_vision_timeout_seconds": 30.0,
+            },
+        )(),
+    )
+
+    response = api.post(URL, files={"image": ("boleta.jpg", JPEG, "image/jpeg")})
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "OCR_UNAVAILABLE"
 
 
 def test_receipt_preview_rejects_non_image(api) -> None:
@@ -176,6 +287,79 @@ def test_receipt_confirm_persists_ocr_transaction(db, scenario, previews) -> Non
     assert saved.source_input == "TOTAL S/ 45.90"
     assert wallet.current_balance == Decimal("1000.00") - Decimal("45.90")
     assert previews.get(preview_id, user.user_id) is None
+
+
+def test_receipt_confirmation_uses_lima_date_in_history(
+    api, db, scenario, previews, monkeypatch
+) -> None:
+    user, wallet, category = scenario
+    preview_id = uuid.uuid4()
+    previews.save(
+        preview_id,
+        user.user_id,
+        {
+            "ocr_text": "Fecha 22/11/2026; TOTAL S/ 45.90",
+            "transaction_date": "2026-11-22",
+        },
+    )
+    monkeypatch.setattr(
+        FrozenDateTime, "instant", datetime(2026, 12, 1, 5, 30, tzinfo=UTC)
+    )
+    monkeypatch.setattr(service, "datetime", FrozenDateTime)
+    app.dependency_overrides[get_notification_bus] = lambda: None
+
+    request = ReceiptConfirmRequest(
+        preview_id=preview_id,
+        amount="45.90",
+        currency="PEN",
+        concept="Supermercado",
+        transaction_date="2026-11-30",
+        category_id=category.category_id,
+        wallet_id=wallet.wallet_id,
+    )
+    response = api.post(
+        f"{URL}/confirm",
+        json=request.model_dump(mode="json"),
+    )
+
+    assert response.status_code == 201
+    db.expire_all()
+    saved = db.execute(select(Transaction)).scalars().one()
+    assert response.json()["transaction"]["transaction_date"] == "2026-12-01"
+    assert saved.transacted_at.date().isoformat() == "2026-12-01"
+
+    history = api.get("/api/v1/transactions")
+
+    assert history.status_code == 200
+    assert history.json()["data"][0]["transaction_date"] == "2026-12-01"
+
+
+def test_receipt_confirmation_income_discards_category(db, scenario, previews) -> None:
+    user, wallet, _ = scenario
+    preview_id = uuid.uuid4()
+    previews.save(preview_id, user.user_id, {"ocr_text": "Devolución S/ 45.90"})
+
+    response = service.confirm_receipt(
+        db,
+        user,
+        ReceiptConfirmRequest(
+            preview_id=preview_id,
+            type="INCOME",
+            amount="45.90",
+            currency="PEN",
+            concept="Devolución",
+            transaction_date=TODAY.isoformat(),
+            category_id=None,
+            wallet_id=wallet.wallet_id,
+        ),
+        previews,
+    )
+
+    db.expire_all()
+    saved = db.execute(select(Transaction)).scalars().one()
+    assert response.transaction.category is None
+    assert saved.type == TransactionType.INGRESO
+    assert saved.category_id is None
 
 
 def test_receipt_confirm_rejects_used_preview(db, scenario, previews) -> None:

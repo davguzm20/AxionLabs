@@ -24,6 +24,25 @@ beforeEach(() => {
 });
 
 describe('CU02 — tarjeta de vista previa por texto', () => {
+  it('muestra Comercio en el preview OCR', async () => {
+    const preview = makeTextPreview({ concept: 'Compra', merchant: 'Yamile Zar' });
+    renderPreview({ source: 'RECEIPT', preview });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Aceptar' })).toBeEnabled());
+
+    const card = screen.getByRole('region', { name: 'Revisa los datos del comprobante' });
+    expect(within(card).getByText('Comercio')).toBeInTheDocument();
+    expect(within(card).getByText('Yamile Zar')).toBeInTheDocument();
+  });
+
+  it.each(['TEXT', 'VOICE'] as const)('oculta Comercio en el preview %s', async (source) => {
+    const preview = makeTextPreview({ concept: 'Compra', merchant: 'Yamile Zar' });
+    renderPreview({ source, preview });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Aceptar' })).toBeEnabled());
+
+    expect(screen.queryByText('Comercio')).not.toBeInTheDocument();
+    expect(screen.queryByText('Yamile Zar')).not.toBeInTheDocument();
+  });
+
   it.each(['array', 'data'])('C02-PREV-01: presenta los datos y acepta catálogos con formato %s', async (format) => {
     const categoryRequests = vi.fn();
     const walletRequests = vi.fn();
@@ -180,13 +199,50 @@ describe('CU02 — tarjeta de vista previa por texto', () => {
   });
 
   it('C02-PREV-12: muestra dólares y conserva el tipo ingreso recibido', async () => {
-    const preview = makeTextPreview({ type: 'INCOME', currency: 'USD', category: salaryCategory });
+    const preview = makeTextPreview({ type: 'INCOME', currency: 'USD', category: null });
     server.use(http.get('*/api/v1/wallets', () => HttpResponse.json({ data: [{ ...testWallet, currency: 'USD' }] })));
     const { user, onConfirm } = renderPreview({ preview });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Aceptar' })).toBeEnabled());
     expect(screen.getByText('$ 15.00')).toBeInTheDocument();
+    expect(screen.queryByText('Categoría')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Aceptar' }));
-    expect(onConfirm.mock.calls[0]?.[0]).toMatchObject({ type: 'INCOME', currency: 'USD', category_id: salaryCategory.id });
+    expect(onConfirm.mock.calls[0]?.[0]).toMatchObject({ type: 'INCOME', currency: 'USD', category_id: null });
+  });
+
+  it('al cambiar un gasto a ingreso elimina la categoría del borrador y del preview', async () => {
+    const { user, onEdit, onConfirm } = renderPreview();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Aceptar' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Editar' }));
+    await user.selectOptions(screen.getByLabelText('Tipo de movimiento'), 'INCOME');
+    expect(screen.queryByRole('group', { name: 'Elige una categoría' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+
+    expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ type: 'INCOME', category_id: null }), null);
+    expect(screen.queryByText('Categoría')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Aceptar' }));
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ type: 'INCOME', category_id: null }));
+  });
+
+  it('al cambiar un ingreso a gasto exige elegir una categoría', async () => {
+    server.use(http.get('*/api/v1/categories', () => HttpResponse.json({ data: [
+      { ...foodCategory, type: 'expense' },
+      { ...transportCategory, type: 'expense' },
+    ] })));
+    const { user, onEdit } = renderPreview({ preview: makeTextPreview({ type: 'INCOME', category: null }) });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Aceptar' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Editar' }));
+    await user.selectOptions(screen.getByLabelText('Tipo de movimiento'), 'EXPENSE');
+    expect(screen.getByRole('group', { name: 'Elige una categoría' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Selecciona una categoría.');
+    expect(onEdit).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Transporte' }));
+    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }));
+    expect(onEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'EXPENSE', category_id: transportCategory.id }),
+      expect.objectContaining(transportCategory),
+    );
   });
 
   it('DEFECTO CU02: una categoría de vista previa inactiva no debe habilitar aceptar', async () => {

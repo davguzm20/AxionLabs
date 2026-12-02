@@ -85,15 +85,19 @@ function TransactionRow({ transaction, walletName, onOpen }: {
   onOpen: () => void;
 }) {
   const isIncome = transaction.type === 'INCOME';
-  const categoryName = transaction.category?.name || 'Sin categoría';
-  const label = `${transaction.concept}, ${isIncome ? 'ingreso' : 'gasto'} de ${formatMoney(transaction.amount, transaction.currency)}, ${categoryName}, ${walletName}`;
+  const categoryName = transaction.category?.name ?? (isIncome ? undefined : 'Sin categoría');
+  const label = [
+    `${transaction.concept}, ${isIncome ? 'ingreso' : 'gasto'} de ${formatMoney(transaction.amount, transaction.currency)}`,
+    categoryName,
+    walletName,
+  ].filter(Boolean).join(', ');
   return (
     <li className="border-b border-ink-300 last:border-b-0">
       <button type="button" aria-label={label} onClick={onOpen} className="flex min-h-[4.5rem] w-full items-center gap-3 py-2 text-left hover:bg-white/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-600">
-        <CategoryIcon category={categoryName} />
+        {categoryName && <CategoryIcon category={categoryName} />}
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium text-ink-900">{transaction.concept || 'Sin concepto'}</span>
-          <span className="mt-0.5 block truncate text-xs text-ink-600">{categoryName} · {walletName}</span>
+          <span className="mt-0.5 block truncate text-xs text-ink-600">{categoryName ? `${categoryName} · ${walletName}` : walletName}</span>
         </span>
         <span className={`shrink-0 text-right font-medium ${isIncome ? 'text-success-700' : 'text-danger-700'}`}>
           <span className="sr-only">{isIncome ? 'Ingreso' : 'Gasto'}: </span>{formatSignedMoney(transaction)}
@@ -234,13 +238,12 @@ function HistoryDetailPanel({ transactionId, walletNames, categories, onClose, o
               <dt className="text-ink-500">Fecha</dt><dd>{groupLabel(transaction.transaction_date)} · {transaction.transaction_date}</dd>
               <dt className="text-ink-500">Tipo</dt><dd>{transaction.type === 'INCOME' ? 'Ingreso' : 'Gasto'}</dd>
               <dt className="text-ink-500">Monedero</dt><dd>{walletNames.get(transaction.wallet_id) ?? 'Monedero'}</dd>
-              <dt className="text-ink-500">Origen</dt><dd>{({ TEXT: 'Texto', MANUAL: 'Manual', VOICE: 'Voz', RECEIPT: 'Comprobante' } as const)[transaction.source]}</dd>
-              {transaction.merchant && <><dt className="text-ink-500">Comercio</dt><dd>{transaction.merchant}</dd></>}
-              {transaction.category_confidence != null && <><dt className="text-ink-500">Confianza de categoría</dt><dd>{Math.round(transaction.category_confidence * 100)}%</dd></>}
+              <dt className="text-ink-500">Origen</dt><dd>{({ TEXT: 'Texto', MANUAL: 'Manual', VOICE: 'Voz', RECEIPT: 'Comprobante', IMPORT: 'Importación' } as const)[transaction.source]}</dd>
+              {transaction.type === 'EXPENSE' && transaction.category_confidence != null && <><dt className="text-ink-500">Confianza de categoría</dt><dd>{Math.round(transaction.category_confidence * 100)}%</dd></>}
             </dl>
 
             <div className="mt-5 space-y-4">
-              <div>
+              {transaction.type === 'EXPENSE' && <div>
                 {editingCategory ? (
                   <label className="block text-sm font-medium text-ink-700">
                     Categoría
@@ -254,7 +257,7 @@ function HistoryDetailPanel({ transactionId, walletNames, categories, onClose, o
                     <button type="button" onClick={() => { setEditingCategory(true); setSuccessMessage(''); }} className="min-h-11 rounded-md px-3 text-sm font-medium text-brand-700 hover:bg-brand-50">Cambiar categoría</button>
                   </div>
                 )}
-              </div>
+              </div>}
               <div>
                 {editingConcept ? (
                   <label className="block text-sm font-medium text-ink-700">
@@ -342,6 +345,9 @@ export function HistoryPage() {
       <div className="mx-auto w-full max-w-5xl">
         <header className="sticky top-0 z-10 -mx-4 mb-4 flex min-h-[4.5rem] items-center border-b border-ink-200 bg-white px-4 sm:-mx-6 sm:px-6">
           <h1 className="flex-1 font-semibold text-ink-900">Historial</h1>
+          <Link to="/importar" className="inline-flex min-h-11 items-center rounded-md bg-brand-600 px-3 text-sm font-medium text-white hover:bg-brand-700">
+            Importar movimientos
+          </Link>
         </header>
 
         <div className="mb-3 flex min-h-8 items-center justify-between gap-2">

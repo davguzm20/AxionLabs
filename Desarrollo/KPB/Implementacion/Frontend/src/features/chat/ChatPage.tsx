@@ -44,10 +44,17 @@ function toChatTransaction(transaction: Api10SavedTransaction | SavedTransaction
       concept: transaction.concept,
       transaction_date: transaction.occurred_at.slice(0, 10),
       wallet_id: transaction.wallet.id,
-      category: { ...transaction.category, icon: 'circle-help' },
+      category: transaction.category
+        ? { ...transaction.category, icon: 'circle-help' }
+        : null,
     };
   }
-  return { ...transaction, category: { ...transaction.category, icon: transaction.category.icon ?? 'circle-help' } };
+  return {
+    ...transaction,
+    category: transaction.category
+      ? { ...transaction.category, icon: transaction.category.icon ?? 'circle-help' }
+      : null,
+  };
 }
 
 export function ChatPage() {
@@ -122,7 +129,7 @@ export function ChatPage() {
         method: 'POST',
         body: JSON.stringify({ text: value, client_timezone: 'America/Lima' }),
       });
-      setMessages((current) => [...current.slice(-48), { id: preview.preview_id, kind: 'preview', source: 'TEXT', preview, suggestedCategoryId: preview.extracted.category.id }]);
+      setMessages((current) => [...current.slice(-48), { id: preview.preview_id, kind: 'preview', source: 'TEXT', preview, suggestedCategoryId: preview.extracted.category?.id }]);
     } catch (error) {
       const apiError = error as ApiError;
       const isMissingAmount = apiError.code === 'AMOUNT_NOT_DETECTED';
@@ -171,8 +178,10 @@ export function ChatPage() {
           concept: transaction.concept,
           occurred_at: `${transaction.transaction_date}T12:00:00-05:00`,
           wallet_id: transaction.wallet_id,
-          category_id: transaction.category.id,
-          category_source: transaction.category.source === 'suggested' ? 'suggested' : 'manual',
+          category_id: transaction.category?.id ?? null,
+          category_source: transaction.category
+            ? transaction.category.source === 'suggested' ? 'suggested' : 'manual'
+            : null,
           source: 'manual',
         }),
       });
@@ -286,7 +295,9 @@ export function ChatPage() {
             wallet_id: transactionDraft.wallet_id,
             category_id: transactionDraft.category_id,
             source: 'text',
-            category_source: transactionDraft.category_id === preview.suggestedCategoryId ? 'suggested' : 'manual',
+            category_source: transactionDraft.category_id
+              ? transactionDraft.category_id === preview.suggestedCategoryId ? 'suggested' : 'manual'
+              : null,
           }),
         })
         : source === 'VOICE'
@@ -367,7 +378,7 @@ export function ChatPage() {
                 isSaving={message.isSaving ?? false}
                 saveError={message.saveError}
                 onEdit={(updatedDraft, category) => setMessages((current) => current.map((item) => item.kind === 'preview' && item.id === message.id
-                  ? { ...item, preview: { ...item.preview, extracted: { ...item.preview.extracted, amount: updatedDraft.amount, concept: updatedDraft.concept, category } } }
+                  ? { ...item, preview: { ...item.preview, extracted: { ...item.preview.extracted, type: updatedDraft.type, amount: updatedDraft.amount, concept: updatedDraft.concept, category } } }
                   : item))}
                 onConfirm={(transactionDraft) => void confirmPreview(message.id, message.source, transactionDraft)}
               />

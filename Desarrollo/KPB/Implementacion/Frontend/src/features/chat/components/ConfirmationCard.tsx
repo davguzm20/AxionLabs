@@ -14,7 +14,7 @@ export type Transaction = {
   concept: string;
   transaction_date: string;
   wallet_id: string;
-  category: { id: string; name: string; icon: string; source?: string };
+  category: { id: string; name: string; icon: string; source?: string } | null;
 };
 
 export type TransactionStatus = 'extracted' | 'confirmed';
@@ -31,7 +31,7 @@ export function ConfirmationCard({ transaction, walletName, status, isAccepting 
   const [currentTransaction, setCurrentTransaction] = useState(transaction);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [selectedCategoryId, setSelectedCategoryId] = useState(transaction.category.id);
+  const [selectedCategoryId, setSelectedCategoryId] = useState(transaction.category?.id ?? '');
   const [editedConcept, setEditedConcept] = useState(transaction.concept);
   const [loadingCategories, setLoadingCategories] = useState(false);
   const [savingCategory, setSavingCategory] = useState(false);
@@ -41,13 +41,13 @@ export function ConfirmationCard({ transaction, walletName, status, isAccepting 
 
   useEffect(() => {
     setCurrentTransaction(transaction);
-    setSelectedCategoryId(transaction.category.id);
+    setSelectedCategoryId(transaction.category?.id ?? '');
     setEditedConcept(transaction.concept);
   }, [transaction]);
 
   async function openCategoryEditor() {
     setIsEditorOpen(true);
-    setSelectedCategoryId(currentTransaction.category.id);
+    setSelectedCategoryId(currentTransaction.category?.id ?? '');
     setEditedConcept(currentTransaction.concept);
     setLoadingCategories(true);
     setError(null);
@@ -64,7 +64,7 @@ export function ConfirmationCard({ transaction, walletName, status, isAccepting 
   async function saveCategory() {
     if (savingCategory || !editedConcept.trim()) return;
     const selectedCategory = categories.find(({ id }) => id === selectedCategoryId)
-      ?? (selectedCategoryId === currentTransaction.category.id
+      ?? (selectedCategoryId === currentTransaction.category?.id && currentTransaction.category
         ? { ...currentTransaction.category, type: currentTransaction.type }
         : undefined);
     if (!selectedCategory) return;
@@ -102,7 +102,9 @@ export function ConfirmationCard({ transaction, walletName, status, isAccepting 
         <p className="mt-2 text-2xl font-bold text-brand-700">{currentTransaction.currency === 'PEN' ? 'S/' : '$'} {currentTransaction.amount}</p>
         <dl className="mt-3 space-y-1 text-sm text-ink-700">
           <div className="flex justify-between gap-4"><dt className="shrink-0">Concepto</dt><dd className="min-w-0 max-w-[65%] break-words text-right [overflow-wrap:anywhere]">{currentTransaction.concept}</dd></div>
-          <div className="flex justify-between gap-4"><dt className="shrink-0">Categoría</dt><dd className="min-w-0 max-w-[65%] break-words text-right [overflow-wrap:anywhere]">{currentTransaction.category.name}</dd></div>
+          {currentTransaction.type === 'EXPENSE' && (
+            <div className="flex justify-between gap-4"><dt className="shrink-0">Categoría</dt><dd className="min-w-0 max-w-[65%] break-words text-right [overflow-wrap:anywhere]">{currentTransaction.category?.name ?? 'Sin categoría'}</dd></div>
+          )}
           <div className="flex justify-between gap-4"><dt className="shrink-0">Monedero</dt><dd className="min-w-0 max-w-[65%] break-words text-right [overflow-wrap:anywhere]">{walletName}</dd></div>
           <div className="flex justify-between gap-4"><dt className="shrink-0">Fecha</dt><dd className="min-w-0 max-w-[65%] break-words text-right [overflow-wrap:anywhere]">{date}</dd></div>
         </dl>
@@ -119,9 +121,11 @@ export function ConfirmationCard({ transaction, walletName, status, isAccepting 
           </div>
         ) : (
           <div className="mt-4 flex w-full flex-col gap-2">
-            <button type="button" onClick={() => void openCategoryEditor()} disabled={isAccepting} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-ink-300 px-3 text-sm font-medium text-ink-900 disabled:opacity-50">
-              <Pencil aria-hidden="true" size={16} /> Cambiar categoría
-            </button>
+            {currentTransaction.type === 'EXPENSE' && (
+              <button type="button" onClick={() => void openCategoryEditor()} disabled={isAccepting} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-ink-300 px-3 text-sm font-medium text-ink-900 disabled:opacity-50">
+                <Pencil aria-hidden="true" size={16} /> Cambiar categoría
+              </button>
+            )}
             <Link to="/historial" className="inline-flex min-h-11 w-full items-center justify-center rounded-md bg-brand-600 px-3 text-sm font-medium text-white">Ver historial</Link>
           </div>
         )}
@@ -149,7 +153,7 @@ export function ConfirmationCard({ transaction, walletName, status, isAccepting 
               <p role="status" className="flex min-h-24 items-center justify-center gap-2 text-sm text-ink-500"><LoaderCircle aria-hidden="true" className="animate-spin" size={18} /> Cargando categorías…</p>
             ) : (
               <div role="group" aria-label="Categorías disponibles" className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {categories.map((category) => {
+                {currentTransaction.type === 'EXPENSE' && categories.map((category) => {
                   const selected = selectedCategoryId === category.id;
                   return (
                     <button key={category.id} type="button" aria-pressed={selected} disabled={savingCategory || isAccepting} onClick={() => { setSelectedCategoryId(category.id); setSuccess(false); }} className={`flex min-h-11 items-center justify-between rounded-md border px-3 py-2 text-left text-sm disabled:opacity-50 ${selected ? 'border-brand-600 bg-brand-100 font-semibold text-brand-700' : 'border-ink-300 text-ink-700 hover:bg-bg'}`}>
@@ -162,7 +166,7 @@ export function ConfirmationCard({ transaction, walletName, status, isAccepting 
             {error && <p role="alert" className="mt-3 text-sm text-danger-600">{error}</p>}
             <div className="mt-5 flex flex-row gap-3">
               <button type="button" onClick={() => setIsEditorOpen(false)} disabled={savingCategory || isAccepting} className="min-h-11 min-w-0 flex-1 rounded-md border border-ink-300 px-3 text-sm font-medium text-ink-900 disabled:opacity-50">Cancelar</button>
-              <button type="button" onClick={() => void saveCategory()} disabled={loadingCategories || savingCategory || isAccepting || !selectedCategoryId || !editedConcept.trim() || (selectedCategoryId === currentTransaction.category.id && editedConcept.trim() === currentTransaction.concept)} className="inline-flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-md bg-brand-600 px-3 text-sm font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="button" onClick={() => void saveCategory()} disabled={loadingCategories || savingCategory || isAccepting || !selectedCategoryId || !editedConcept.trim() || (selectedCategoryId === currentTransaction.category?.id && editedConcept.trim() === currentTransaction.concept)} className="inline-flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-md bg-brand-600 px-3 text-sm font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50">
                 {savingCategory && <LoaderCircle aria-hidden="true" className="animate-spin" size={18} />}
                 {savingCategory ? 'Guardando…' : status === 'extracted' ? 'Hacer cambios' : 'Guardar cambios'}
               </button>

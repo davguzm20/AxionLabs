@@ -14,6 +14,7 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock
 
 import fakeredis
 import pytest
@@ -31,8 +32,7 @@ from app.entities import (
     TransactionType,
     Wallet,
 )
-from app.integrations.ai import extractor
-from app.integrations.ai.transcription import Transcription
+from app.integrations.ai import extractor, transcription
 from app.integrations.redis.notifications import get_notification_bus
 from app.integrations.redis.previews import (
     RECEIPT_PREFIX,
@@ -104,13 +104,19 @@ def store(redis_client):
 
 @pytest.fixture
 def heard(monkeypatch):
-    """Fija lo que "escucha" el transcriptor simulado."""
+    """Simula la respuesta de Whisper sin llamar a la API."""
     result = {"text": "Gasté 15 soles en el menú", "duration": None}
-
-    def fake_transcribe(audio, mime_type, language="es-PE"):
-        return Transcription(text=result["text"], duration_seconds=result["duration"])
-
-    monkeypatch.setattr(service, "transcribe", fake_transcribe)
+    openai_client = Mock()
+    openai_client.audio.transcriptions.create.side_effect = lambda **_: Mock(
+        text=result["text"],
+        duration=result["duration"],
+    )
+    monkeypatch.setattr(
+        transcription,
+        "get_ai_settings",
+        lambda: Mock(openai_api_key="test-key", openai_stt_model="whisper-1"),
+    )
+    monkeypatch.setattr("openai.OpenAI", Mock(return_value=openai_client))
     return result
 
 
@@ -141,7 +147,7 @@ def confirm_body(preview: dict, category, wallet, **changes) -> dict:
         "currency": "PEN",
         "concept": "menú",
         "transaction_date": TODAY.isoformat(),
-        "category_id": str(category.category_id),
+        "category_id": str(category.category_id) if category is not None else None,
         "wallet_id": str(wallet.wallet_id),
     } | changes
 
@@ -243,6 +249,18 @@ def test_preview_transcribes_without_saving(db, scenario, api, redis_client) -> 
     assert extracted["category"]["name"] == food.name
     assert 0 <= body["confidence"] <= 1
     assert db.execute(select(Transaction)).scalars().all() == []
+
+
+def test_voice_endpoint_accepts_mp4_with_video_mime(api) -> None:
+    mp4_audio = b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 20
+    response = api.post(
+        VOICE_URL,
+        files={"audio": ("nota.mp4", mp4_audio, "video/mp4")},
+        data={"language": "es-PE"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["transcript"] == "Gasté 15 soles en el menú"
 
 
 @pytest.mark.cp("CP-VOZ-08")
@@ -407,8 +425,52 @@ def test_confirm_saves_edited_values(db, scenario, api) -> None:
         TransactionType.INGRESO,
         "Reembolso",
     )
-    assert saved.category_id == others.category_id
+    assert saved.category_id is None
     assert db.get(Wallet, wallet.wallet_id).current_balance == Decimal("1018.50")
+
+
+def test_voice_income_is_saved_without_category_and_expense_requires_one(
+    db, scenario, api, heard, monkeypatch
+) -> None:
+    user, wallet, food, _ = scenario
+    heard["text"] = "Gané 200 en la lotería"
+    monkeypatch.setattr(
+        service,
+        "extract_transaction_from_text",
+        lambda **kwargs: extractor._extract_with_mock(
+            kwargs["text"], TODAY.isoformat(), kwargs["default_currency"]
+        ),
+    )
+    preview = upload(api).json()
+    assert (preview["extracted"]["type"], preview["extracted"]["category"]) == (
+        "INCOME",
+        None,
+    )
+
+    income = api.post(
+        CONFIRM_URL,
+        json=confirm_body(preview, None, wallet, type="INCOME"),
+    )
+    assert income.status_code == 201
+    assert income.json()["transaction"]["category"] is None
+    db.expire_all()
+    saved_income = db.execute(select(Transaction)).scalars().one()
+    assert saved_income.category_id is None
+
+    next_preview = upload(api).json()
+    missing_category = api.post(
+        CONFIRM_URL,
+        json=confirm_body(next_preview, None, wallet, type="EXPENSE"),
+    )
+    assert missing_category.status_code == 422
+    assert error_code(missing_category) == "INVALID_CATEGORY"
+
+    with_category = api.post(
+        CONFIRM_URL,
+        json=confirm_body(next_preview, food, wallet, type="EXPENSE"),
+    )
+    assert with_category.status_code == 201
+    assert with_category.json()["transaction"]["category"]["id"] == str(food.category_id)
 
 
 @pytest.mark.cp("CP-VOZ-13")
